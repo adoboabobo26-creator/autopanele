@@ -1,0 +1,16 @@
+# Niekada į GitHub: asmeniniai duomenys, surinkti failai, ekrano nuotraukos
+__pycache__/
+*.pyc
+*.exe
+*.spec
+build/
+dist/
+.env
+autopanele-*.json
+autopanele-*.csv
+*.log
+*.log.*
+browser-profile/
+klaidos/
+duomenys/
+Statistika.png
