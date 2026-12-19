@@ -13,36 +13,7 @@ from tkinter import font as tkfont
 
 from PIL import Image, ImageDraw, ImageTk
 
-# SuperPanelės spalvos: rožinė + auksas
-THEMES = {
-    "dark": {
-        "bg": "#151321", "surface": "#211e30", "surface2": "#302b43", "border": "#41394f",
-        "text": "#fff5f4", "muted": "#c4bace", "primary": "#ff819a", "primary_hover": "#ffa6ae",
-        "on_primary": "#321222", "violet": "#b7a2ff", "sky": "#87cbff", "gold": "#ffc77e", "input_bg": "#191625", "log_bg": "#110f1b",
-        "ok": "#59dfbc", "warn": "#ffa45c", "switch_off": "#514863", "sel": "#5a2d4a", "time": "#a796b1",
-        "secondary_hover": "#433856", "sidebar": "#191624", "nav_active": "#46283e", "grid": "#383349",
-        "track": "#39334b", "faint": "#6f5468", "banner": "#3b1f36",
-    },
-    "light": {
-        "bg": "#faf6f9", "surface": "#ffffff", "surface2": "#f6ebf2", "border": "#ebdbe4",
-        "text": "#3a1d2d", "muted": "#75596c", "primary": "#bb2859", "primary_hover": "#c42a68",
-        "on_primary": "#ffffff", "violet": "#7552bd", "sky": "#216eaa", "gold": "#936015", "input_bg": "#fffafd", "log_bg": "#fffbfd",
-        "ok": "#15734f", "warn": "#c4601f", "switch_off": "#e6cad7", "sel": "#f7c4da", "time": "#b48aa2",
-        "secondary_hover": "#fbd3e4", "sidebar": "#ffffff", "nav_active": "#fde3ee", "grid": "#f3dbe6",
-        "track": "#f6dbe7", "faint": "#d3b0c2", "banner": "#fde0ec",
-    },
-}
-
-SS = 4  # kiek kartų didesnis piešinys prieš sumažinant (glotniems kraštams)
-
-
-def rgb(h):
-    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
-
-
-def mix(a, b, t):
-    ca, cb = rgb(a), rgb(b)
-    return "#%02x%02x%02x" % tuple(int(ca[i] + (cb[i] - ca[i]) * t) for i in range(3))
+from autopanele_stilius import THEMES, SS, rgb, mix, draw_icon, compact, full, nice_max
 
 
 class Theme:
@@ -98,7 +69,11 @@ class Theme:
         img = self.cache.get(key)
         if img is None:
             if len(self.cache) > 1500:
-                self.cache.clear()
+                # Tk drobė nesaugo Python nuorodos į naudojamą PhotoImage.
+                def in_use(value):
+                    images = value if isinstance(value, list) else (value,)
+                    return any(self.root.tk.call("image", "inuse", str(im)) for im in images)
+                self.cache = {k: v for k, v in self.cache.items() if in_use(v)}
             img = self.cache[key] = make()
         return img
 
@@ -169,136 +144,6 @@ class Theme:
 # ----------------------------------------------------------------------------
 # Ženkliukai (piešiami linijomis 24×24 tinklelyje, kaip įprasti programų ženkliukai)
 # ----------------------------------------------------------------------------
-def draw_icon(name, size, color):
-    n = size * SS
-    im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    u = n / 24
-    sw = max(SS * 1.6, u * 2.0)   # linijos storis
-    col = rgb(color) + (255,)
-
-    def P(x, y):
-        return (x * u, y * u)
-
-    def dot(x, y, r):
-        d.ellipse((x * u - r, y * u - r, x * u + r, y * u + r), fill=col)
-
-    def line(*pts):
-        pts = [P(*p) for p in pts]
-        d.line(pts, fill=col, width=int(sw), joint="curve")
-        for x, y in (pts[0], pts[-1]):
-            d.ellipse((x - sw / 2, y - sw / 2, x + sw / 2, y + sw / 2), fill=col)
-
-    def rrect(x1, y1, x2, y2, r, filled=False):
-        box = (x1 * u, y1 * u, x2 * u, y2 * u)
-        if filled:
-            d.rounded_rectangle(box, r * u, fill=col)
-        else:
-            d.rounded_rectangle(box, r * u, outline=col, width=int(sw))
-
-    def circle(x, y, r, filled=False):
-        box = (x * u - r * u, y * u - r * u, x * u + r * u, y * u + r * u)
-        if filled:
-            d.ellipse(box, fill=col)
-        else:
-            d.ellipse(box, outline=col, width=int(sw))
-
-    if name == "gem":
-        line((2, 9), (7, 4), (17, 4), (22, 9), (12, 21), (2, 9), (22, 9))
-        line((10, 4), (8, 9), (12, 21), (16, 9), (14, 4))
-    elif name == "coin":
-        circle(12, 12, 10)
-        line((15, 8), (10, 8), (8.5, 10), (10, 12), (14, 12), (15.5, 14), (14, 16), (9, 16))
-        line((12, 6), (12, 8))
-        line((12, 16), (12, 18))
-    elif name == "medal":
-        circle(12, 9, 7)
-        circle(12, 9, 3, True)
-        line((7, 14), (5, 22), (12, 18), (19, 22), (17, 14))
-    elif name == "crown":
-        line((5, 17), (2, 6), (8, 10), (12, 3), (16, 10), (22, 6), (19, 17), (5, 17))
-        line((6, 21), (18, 21))
-    elif name == "grid":
-        for x, y in ((3, 3), (13.5, 3), (3, 13.5), (13.5, 13.5)):
-            rrect(x, y, x + 7.5, y + 7.5, 2.2)
-    elif name == "chart":
-        line((4, 20.5), (20, 20.5))
-        for x, top in ((6, 12), (12, 5), (18, 9)):
-            rrect(x - 1.8, top, x + 1.8, 17.5, 1.2, filled=True)
-    elif name == "sliders":
-        for y, k in ((6, 15), (12, 8), (18, 13)):
-            line((3.5, y), (20.5, y))
-            circle(k, y, 2.6, filled=True)
-    elif name == "terminal":
-        rrect(2.5, 4, 21.5, 20, 3)
-        line((7, 9.5), (10, 12), (7, 14.5))
-        line((12.5, 15), (17, 15))
-    elif name == "sun":
-        circle(12, 12, 4)
-        for k in range(8):
-            a = k * math.pi / 4
-            line((12 + 7.2 * math.cos(a), 12 + 7.2 * math.sin(a)), (12 + 9.2 * math.cos(a), 12 + 9.2 * math.sin(a)))
-    elif name == "moon":
-        circle(11.5, 12.5, 8.5, filled=True)
-        cut = Image.new("L", (n, n), 0)
-        ImageDraw.Draw(cut).ellipse((14.5 * u - 7.5 * u, 8 * u - 7.5 * u, 14.5 * u + 7.5 * u, 8 * u + 7.5 * u),
-                                    fill=255)
-        im.paste((0, 0, 0, 0), mask=cut)
-    elif name == "pause":
-        rrect(6, 4.5, 10, 19.5, 1.6, filled=True)
-        rrect(14, 4.5, 18, 19.5, 1.6, filled=True)
-    elif name == "play":
-        d.polygon([P(8, 4.5), P(20, 12), P(8, 19.5)], fill=col)
-        d.line([P(8, 4.5), P(20, 12), P(8, 19.5), P(8, 4.5)], fill=col, width=int(sw * 1.2), joint="curve")
-    elif name == "bolt":
-        d.polygon([P(13.5, 2), P(4.5, 13.5), P(11, 13.5), P(10, 22), P(19.5, 10), P(13, 10)], fill=col)
-    elif name == "gamepad":
-        rrect(2, 6.5, 22, 18.5, 6)
-        line((6, 12.5), (10, 12.5))
-        line((8, 10.5), (8, 14.5))
-        circle(15.5, 11.2, 1.3, filled=True)
-        circle(17.8, 13.8, 1.3, filled=True)
-    elif name == "hand_back":   # rodyklė atgal (grąžinti robotui)
-        line((9, 6), (4, 11), (9, 16))
-        line((4, 11), (14, 11))
-        d.arc((10 * u, 11 * u - 0.01, 20 * u, 21 * u), 270, 90, fill=col, width=int(sw))
-        line((15, 21), (12, 21))
-    elif name == "power":
-        d.arc((5 * u, 5.5 * u, 19 * u, 19.5 * u), -50, 230, fill=col, width=int(sw))
-        line((12, 3), (12, 11.5))
-    elif name == "gear":
-        for k in range(8):
-            a = k * math.pi / 4 + math.pi / 8
-            line((12 + 6.5 * math.cos(a), 12 + 6.5 * math.sin(a)), (12 + 9 * math.cos(a), 12 + 9 * math.sin(a)))
-        circle(12, 12, 6.3)
-        circle(12, 12, 2.4)
-    elif name == "eye":
-        d.chord((1.5 * u, 4 * u, 22.5 * u, 30 * u), 205, 335, outline=col, width=int(sw))
-        d.chord((1.5 * u, -6 * u, 22.5 * u, 20 * u), 25, 155, outline=col, width=int(sw))
-        circle(12, 12, 3, filled=True)
-    elif name == "eye_off":
-        d.chord((1.5 * u, 4 * u, 22.5 * u, 30 * u), 205, 335, outline=col, width=int(sw))
-        d.chord((1.5 * u, -6 * u, 22.5 * u, 20 * u), 25, 155, outline=col, width=int(sw))
-        circle(12, 12, 3, filled=True)
-        line((4, 4), (20, 20))
-    elif name == "check":
-        line((5, 12.5), (10, 17), (19, 7))
-    elif name == "close":
-        line((6, 6), (18, 18))
-        line((18, 6), (6, 18))
-    elif name == "clock":
-        circle(12, 12, 9)
-        line((12, 7), (12, 12), (15.5, 14))
-    elif name == "sparkle":
-        d.polygon([P(12, 2), P(14.2, 9.8), P(22, 12), P(14.2, 14.2), P(12, 22), P(9.8, 14.2), P(2, 12),
-                   P(9.8, 9.8)], fill=col)
-    elif name == "table":
-        rrect(3, 4, 21, 20, 2.5)
-        line((3, 9.5), (21, 9.5))
-        line((3, 14.8), (21, 14.8))
-        line((10, 9.5), (10, 20))
-    return im.resize((size, size), Image.LANCZOS)
-
 
 # ----------------------------------------------------------------------------
 # Valdikliai
@@ -487,8 +332,9 @@ class IconButton(tk.Canvas):
 class Tooltip:
     """Paaiškinimas, kai pelė užlaikoma ant valdiklio."""
 
-    def __init__(self, widget, th, text):
+    def __init__(self, widget, th, text, anchor=None):
         self.w, self.th, self.text, self.top, self.job = widget, th, text, None, None
+        self.anchor = anchor   # kur rodyti: f() -> (x, y, plotis, aukštis) valdiklio viduje; None – visas valdiklis
         widget.bind("<Enter>", self.schedule, add="+")
         widget.bind("<Leave>", self.hide, add="+")
         widget.bind("<ButtonPress>", self.hide, add="+")
@@ -506,8 +352,9 @@ class Tooltip:
                        bg=self.th.p["surface2"], fg=self.th.p["text"], highlightthickness=1,
                        highlightbackground=self.th.p["border"])
         lbl.pack()
-        x = self.w.winfo_rootx() + self.w.winfo_width() // 2 - lbl.winfo_reqwidth() // 2
-        y = self.w.winfo_rooty() + self.w.winfo_height() + self.th.px(4)
+        ax, ay, aw, ah = self.anchor() if self.anchor else (0, 0, self.w.winfo_width(), self.w.winfo_height())
+        x = self.w.winfo_rootx() + ax + aw // 2 - lbl.winfo_reqwidth() // 2
+        y = self.w.winfo_rooty() + ay + ah + self.th.px(4)
         self.top.geometry(f"+{max(0, x)}+{y}")
 
     def hide(self, e=None):
@@ -595,6 +442,211 @@ class Switch(tk.Canvas):
         d = h - 2 * m
         x = w - m - d if on else m
         self.create_image(x, m, image=th.rr_image(d, d, d // 2, "#ffffff"), anchor="nw")
+
+
+class ModuleTile(tk.Canvas):
+    """Modulio kortelė, visa nupiešta vienoje drobėje: ženkliukas, pavadinimas, jungiklis, aprašymas,
+    būsena, „šiandien“ ir mažų mygtukų eilė.
+
+    Kodėl ne Frame su Label'ais: Windows'e kiekvienas Tk valdiklis – atskiras langas, ir perpiešti vieną kainuoja
+    ~1 ms. Kai kortelė iš ~14 valdiklių, keičiant lango dydį ar slenkant turinys atsilikdavo visą sekundę ir
+    matydavosi senų vaizdų nuotrupos. Viena drobė perpiešiama iškart.
+
+    actions – [(raktas, ženkliukas, paaiškinimas, funkcija)], dešinėje, iš dešinės į kairę."""
+
+    def __init__(self, parent, th, icon, name, desc, var, on_toggle, actions, bg="bg"):
+        super().__init__(parent, highlightthickness=0, bd=0, width=th.px(260), height=th.px(140))
+        self.th, self.bgkey = th, bg
+        self.icon_text, self.name, self.desc = icon, name, desc
+        self.var, self.on_toggle, self.actions = var, on_toggle, list(actions)
+        self.border, self.dot = "border", "faint"
+        self.status, self.status_key, self.today = "", "muted", ""
+        self.zones = {}          # raktas -> (x1, y1, x2, y2) paspaudimams
+        self.hot = None          # virš kurio mygtuko pelė
+        self.pressed = None
+        self.focus_part = None   # klaviatūra: "switch" arba veiksmo raktas
+        self._req_h = 0
+        self.configure(takefocus=True)
+        self.tip = Tooltip(self, th, None, anchor=self._tip_anchor)
+        self.trace = var.trace_add("write", lambda *a: self.draw())
+        self.bind("<Destroy>", lambda e: self._untrace() if e.widget is self else None, add="+")
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Motion>", self._motion)
+        self.bind("<Leave>", lambda e: self._set_hot(None), add="+")
+        self.bind("<Button-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<FocusIn>", lambda e: self._focus(self._parts()[0]))
+        self.bind("<FocusOut>", lambda e: self._focus(None))
+        self.bind("<Tab>", lambda e: self._step(1))
+        self.bind("<Shift-Tab>", lambda e: self._step(-1))
+        for event in ("<space>", "<Return>"):
+            self.bind(event, lambda e: self._activate(self.focus_part) or "break")
+        th.register(self)
+        self.retheme()
+
+    def _untrace(self):
+        try:
+            self.var.trace_remove("write", self.trace)
+        except (tk.TclError, ValueError):
+            pass
+
+    # ----- būsena -----
+    def set_state(self, status, status_key, today, dot, border):
+        new = (status, status_key, today, dot, border)
+        if new != (self.status, self.status_key, self.today, self.dot, self.border):
+            self.status, self.status_key, self.today, self.dot, self.border = new
+            self.draw()
+
+    def set_border(self, key):
+        if key != self.border:
+            self.border = key
+            self.draw()
+
+    def retheme(self):
+        self.configure(bg=self.th.p[self.bgkey])
+        self.draw()
+
+    # ----- pelė ir klaviatūra -----
+    def _hit(self, x, y):
+        for key, (x1, y1, x2, y2) in self.zones.items():
+            if x1 <= x < x2 and y1 <= y < y2:
+                return key
+        return None
+
+    def _set_hot(self, key):
+        if key == self.hot:
+            return
+        self.hot = key
+        self.configure(cursor="hand2" if key else "")
+        self.tip.hide()
+        self.tip.text = next((a[2] for a in self.actions if a[0] == key), None)
+        if self.tip.text:
+            self.tip.schedule()
+        self.draw()
+
+    def _tip_anchor(self):
+        x1, y1, x2, y2 = self.zones.get(self.hot, (0, 0, self.winfo_width(), self.winfo_height()))
+        return x1, y1, x2 - x1, y2 - y1
+
+    def _motion(self, e):
+        self._set_hot(self._hit(e.x, e.y))
+
+    def _press(self, e):
+        self.tip.hide()
+        self.pressed = self._hit(e.x, e.y)
+        if self.pressed == "switch":   # jungiklis persijungia paspaudus, kaip anksčiau
+            self._activate("switch")
+
+    def _release(self, e):
+        key, self.pressed = self.pressed, None
+        if key and key != "switch" and self._hit(e.x, e.y) == key:
+            self._activate(key)
+
+    def _activate(self, key):
+        if key == "switch":
+            self.var.set(not self.var.get())
+            if self.on_toggle:
+                self.on_toggle()
+        else:
+            for a in self.actions:
+                if a[0] == key and a[3]:
+                    a[3]()
+
+    def _parts(self):
+        return ["switch"] + [a[0] for a in self.actions]
+
+    def _focus(self, part):
+        if part != self.focus_part:
+            self.focus_part = part
+            self.draw()
+
+    def _step(self, d):
+        """Tab juda tarp jungiklio ir mygtukų; už paskutinio – į kitą valdiklį."""
+        parts = self._parts()
+        i = parts.index(self.focus_part) + d if self.focus_part in parts else -1
+        if 0 <= i < len(parts):
+            self._focus(parts[i])
+            return "break"
+        return None
+
+    # ----- piešimas -----
+    def draw(self):
+        if not self.winfo_exists():
+            return
+        th, p, px = self.th, self.th.p, self.th.px
+        w, h = self.winfo_width(), self.winfo_height()
+        self.delete("all")
+        self.zones = {}
+        if w < 40 or h < 20:
+            return
+        f_icon, f_name, f_desc = th.f["icon"], th.f["h2"], th.f["small"]
+        f_status, f_today = th.f["semi_small"], th.f["small"]
+        on = bool(self.var.get())
+        r, padx, pady = px(14), px(14), px(12)
+
+        # fonas – kaip Card
+        fill, border = p["surface"], p[self.border]
+        tl, tr, bl, br = th.corners(r, "surface", self.border)
+        self.create_rectangle(r, 0, w - r, h, fill=fill, outline="")
+        self.create_rectangle(0, r, w, h - r, fill=fill, outline="")
+        self.create_line(r, 0, w - r, 0, fill=border)
+        self.create_line(r, h - 1, w - r, h - 1, fill=border)
+        self.create_line(0, r, 0, h - r, fill=border)
+        self.create_line(w - 1, r, w - 1, h - r, fill=border)
+        self.create_image(0, 0, image=tl, anchor="nw")
+        self.create_image(w, 0, image=tr, anchor="ne")
+        self.create_image(0, h, image=bl, anchor="sw")
+        self.create_image(w, h, image=br, anchor="se")
+
+        x0, x1 = padx, w - padx
+        # viršus: ženkliukas, pavadinimas, jungiklis
+        sw, sh = px(40), px(22)
+        row = max(f_icon.metrics("linespace"), f_name.metrics("linespace"), sh) + px(4)
+        cy = pady + row // 2
+        self.create_text(x0 + px(2), cy, text=self.icon_text, anchor="w", font=f_icon,
+                         fill=p["primary"] if on else p["faint"])
+        name_x = x0 + px(2) + f_icon.measure(self.icon_text) + px(10)
+        self.create_text(name_x, cy, text=self.name, anchor="w", font=f_name, fill=p["text"] if on else p["muted"])
+        sx, sy = x1 - sw, cy - sh // 2
+        outline = "gold" if self.focus_part == "switch" else None
+        self.create_image(sx, sy, image=th.rr_image(sw, sh, sh // 2, "primary" if on else "switch_off", outline),
+                          anchor="nw")
+        m = px(3)
+        d = sh - 2 * m
+        self.create_image(sx + (sw - m - d if on else m), sy + m, image=th.rr_image(d, d, d // 2, "#ffffff"),
+                          anchor="nw")
+        self.zones["switch"] = (sx - px(4), sy - px(4), sx + sw + px(4), sy + sh + px(4))
+
+        # aprašymas (laužomas pagal plotį)
+        dy = pady + row + px(6)
+        desc = self.create_text(x0 + px(2), dy, text=self.desc, anchor="nw", font=f_desc, fill=p["muted"],
+                                width=max(px(80), x1 - x0 - px(4)))
+        desc_h = (self.bbox(desc)[3] - dy) if self.desc else 0
+
+        # apačia (prispausta prie kortelės apačios): taškas, būsena ... šiandien, mygtukai
+        s = px(28)
+        need = dy + desc_h + px(8) + s + pady
+        by = max(h, need) - pady - s
+        cy2 = by + s // 2
+        x = x1 + px(4)
+        for key, icon, _tip, _cmd in self.actions:
+            x -= s
+            lit = self.hot == key or self.focus_part == key
+            if lit:
+                self.create_image(x, by, image=th.rr_image(s, s, s // 2, "secondary_hover"), anchor="nw")
+            self.create_image(x + s // 2, cy2, image=th.icon(icon, int(s * 0.55), "primary" if self.hot == key
+                                                             else "muted"))
+            self.zones[key] = (x, by, x + s, by + s)
+        if self.today:
+            self.create_text(x - px(6), cy2, text=self.today, anchor="e", font=f_today, fill=p["gold"])
+        dot = px(8)
+        self.create_image(x0 + px(2), cy2 - dot // 2, image=th.rr_image(dot, dot, dot // 2, self.dot), anchor="nw")
+        self.create_text(x0 + px(2) + dot + px(8), cy2, text=self.status, anchor="w", font=f_status,
+                         fill=p[self.status_key])
+
+        if need != self._req_h:   # aukštis priklauso nuo to, kiek eilučių užima aprašymas
+            self._req_h = need
+            self.configure(height=need)
 
 
 class Progress(tk.Canvas):
@@ -742,6 +794,7 @@ class ScrollFrame(tk.Frame):
         self.bar.bind("<ButtonRelease-1>", lambda e: setattr(self, "_grab_y", None))
         self.bar.bind("<Configure>", lambda e: self._draw_bar())
         self._grab_y = None
+        self._wheel_acc, self._wheel_job = 0.0, None
         th.register(self)
 
     # ----- dydžiai -----
@@ -809,8 +862,19 @@ class ScrollFrame(tk.Frame):
         self.bind_all("<FocusIn>", reveal, add="+")
 
     def _wheel(self, e):
-        if self._max_off() > 0:
-            self._set(self.off - (e.delta / 120) * self.th.px(64))
+        """Jutiklinis kilimėlis siunčia daug mažų žingsnių greičiau, nei spėjama perpiešti – jie sumuojami ir
+        turinys perstumiamas vieną kartą, kai įvykių eilė ištuštėja."""
+        if self._max_off() <= 0:
+            return
+        self._wheel_acc += (e.delta / 120) * self.th.px(64)
+        if self._wheel_job is None:
+            self._wheel_job = self.after_idle(self._flush_wheel)
+
+    def _flush_wheel(self):
+        self._wheel_job = None
+        d, self._wheel_acc = self._wheel_acc, 0.0
+        if d:
+            self._set(self.off - d)
 
     def _draw_bar(self):
         self.bar.delete("all")
@@ -852,37 +916,6 @@ class ScrollFrame(tk.Frame):
 # ----------------------------------------------------------------------------
 # Diagramos
 # ----------------------------------------------------------------------------
-def compact(v):
-    """1234 → 1,2 tūkst.; 2_500_000 → 2,5 mln. (trumpai, ašims ir kortelėms)"""
-    v = float(v or 0)
-    a = abs(v)
-    if a >= 1e9:
-        s, unit = v / 1e9, " mlrd."
-    elif a >= 1e6:
-        s, unit = v / 1e6, " mln."
-    elif a >= 1e4:
-        s, unit = v / 1e3, " tūkst."
-    else:
-        return f"{v:,.0f}".replace(",", " ") if a >= 10 or v == int(v) else f"{v:.1f}".replace(".", ",")
-    txt = f"{s:.1f}".rstrip("0").rstrip(".") if abs(s) < 100 else f"{s:.0f}"
-    return txt.replace(".", ",") + unit
-
-
-def full(v):
-    v = float(v or 0)
-    return f"{v:,.0f}".replace(",", " ") if v == int(v) or abs(v) >= 100 else f"{v:,.1f}".replace(",", " ").replace(".", ",")
-
-
-def nice_max(v):
-    if v <= 0:
-        return 1
-    e = 10 ** math.floor(math.log10(v))
-    for m in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10):
-        if m * e >= v:
-            return m * e
-    return 10 * e
-
-
 class BarChart(tk.Canvas):
     """Stulpelinė diagrama: viena reikšmė per dieną. mini=True – be ašių (kortelėse).
     data: [(data 'YYYY-MM-DD', reikšmė, papildomas tekstas arba None)]"""

@@ -1,1 +1,3 @@
-Pirmoji versija su automatiniais atnaujinimais.
+Naujas programos langas: skydelis, nustatymai, statistika ir žurnalas atskiruose puslapiuose.
+Langas sklandžiau keičia dydį ir nebemirga.
+Mados žurnalas: laukiama, kol žaidimas parodys mygtuką „Įeiti“, uždaromi iššokę langai; nepavykus bandoma po 15 min., o ne po valandos.

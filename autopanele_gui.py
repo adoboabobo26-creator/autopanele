@@ -314,7 +314,8 @@ class App:
         self.th = th = U.Theme(self.gui.get("theme", "dark"), root)
         px = th.px
         root.title(APP_NAME)
-        root.geometry(self.fit_geometry(self.gui.get("geometry")))
+        geo = self.fit_geometry(self.gui.get("geometry"))
+        root.geometry(geo)
         root.minsize(px(1000), px(640))
         th.paint(root, bg="bg")
         root.protocol("WM_DELETE_WINDOW", self.hide)
@@ -329,6 +330,8 @@ class App:
             self.icon_img = self._tk_logo = None
 
         self.build()
+        if self.gui.get("page") != "settings":
+            self.pages["settings"].load()
         self.navigate(self.gui.get("page") if self.gui.get("page") in dict((k, 0) for k, *_ in self.PAGES)
                       else "dashboard")
         root.deiconify()
@@ -353,11 +356,19 @@ class App:
         tk, th, U, P, px = self.tk, self.th, self.U, self.P, self.th.px
         root = self.root
 
+        viewport = th.paint(tk.Frame(root), bg="bg")
+        viewport.pack(fill="both", expand=True)
+        shell = self.shell = th.paint(tk.Frame(viewport), bg="bg")
+        self.resize_job = self.repaint_job = None
+        if os.name == "nt":
+            viewport.bind("<Map>", self.enable_compositing)
+        viewport.bind("<Configure>", self.resize_shell)
+
         # kairė juosta: logotipas, puslapiai, apačioje – tema, naršyklė, išeiti
-        side = th.paint(tk.Frame(root, width=px(216)), bg="sidebar")
+        side = th.paint(tk.Frame(shell, width=px(216)), bg="sidebar")
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
-        th.paint(tk.Frame(root, width=1), bg="border").pack(side="left", fill="y")
+        th.paint(tk.Frame(shell, width=1), bg="border").pack(side="left", fill="y")
         brand = th.paint(tk.Frame(side), bg="sidebar")
         brand.pack(fill="x", padx=px(8), pady=(px(16), px(18)))
         if self._tk_logo:
@@ -395,7 +406,7 @@ class App:
         self.set_theme_label()
 
         # turinys
-        main = self.main = th.paint(tk.Frame(root), bg="bg")
+        main = self.main = th.paint(tk.Frame(shell), bg="bg")
         main.pack(side="left", fill="both", expand=True)
         U.GradientBar(main, th).pack(side="top", fill="x")
 
@@ -451,7 +462,10 @@ class App:
         self.upd_shown = False
 
         # žaidimo rodikliai su mažomis diagramomis
-        self.cards = th.paint(tk.Frame(main), bg="bg")
+        self.container = th.paint(tk.Frame(main), bg="bg")
+        self.layers = {k: th.paint(tk.Frame(self.container), bg="bg") for k, *_ in self.PAGES}
+        self.cards = th.paint(tk.Frame(self.layers["dashboard"]), bg="bg")
+        self.cards.pack(fill="x", padx=px(19), pady=(px(6), px(4)))
         self.stat = {}
         specs = [("level", "Lygis", "earn_exp", "patirties"), ("dollars", "Doleriai", "earn_dollars", "dol."),
                  ("emeralds", "Smaragdai", "earn_emerald", "smaragd."),
@@ -490,14 +504,18 @@ class App:
                                         padx=px(24), pady=px(7)), bg="bg", fg="muted")
         self.status.pack(fill="x")
 
-        self.container = th.paint(tk.Frame(main), bg="bg")
         self.container.pack(side="top", fill="both", expand=True)
         self.pages = {
-            "dashboard": P.DashboardPage(self.container, self),
-            "stats": P.StatsPage(self.container, self),
-            "settings": P.SettingsPage(self.container, self),
-            "log": P.LogPage(self.container, self),
+            "dashboard": P.DashboardPage(self.layers["dashboard"], self),
+            "stats": P.StatsPage(self.layers["stats"], self),
+            "settings": P.SettingsPage(self.layers["settings"], self),
+            "log": P.LogPage(self.layers["log"], self),
         }
+        for page in self.pages.values():
+            page.pack(fill="both", expand=True, pady=(px(4), 0))
+        self.container.bind("<Configure>", self.layout_pages)
+        for event, step in (("<Tab>", 1), ("<Shift-Tab>", -1)):
+            root.bind(event, lambda e, d=step: self.skip_hidden(e.widget, d), add="+")
         self.logp = self.pages["log"]
         self.text, self.entry = self.logp.text, self.logp.entry
         self.entry.bind("<Return>", self.on_enter)
@@ -516,26 +534,114 @@ class App:
         return f"{chart.label(day)} · {self.U.compact(v)}"
 
     # ----- puslapiai -----
+    def enable_compositing(self, event=None):
+        # Atskiri nepermatomi Windows paviršiai lango turiniui ir kiekvieno
+        # slenkamo puslapio vidui. Slenkant Windows gali perkelti visą sritį
+        # nekopijuodama gretimų valdiklių pikselių į jos foną.
+        user = ctypes.windll.user32
+        layered, alpha = 0x00080000, 0x02  # WS_EX_LAYERED, LWA_ALPHA
+        bodies = [page.scroll.body for page in self.pages.values() if hasattr(page, "scroll")]
+        for widget in [self.shell, *bodies]:
+            hwnd = ctypes.c_void_p(widget.winfo_id())
+            style = user.GetWindowLongW(hwnd, -20)
+            if not style & layered:
+                user.SetWindowLongW(hwnd, -20, style | layered)
+                if not user.SetLayeredWindowAttributes(hwnd, 0, 255, alpha):
+                    user.SetWindowLongW(hwnd, -20, style)
+        self.schedule_repaint()
+
+    def schedule_repaint(self):
+        if os.name == "nt":
+            if self.repaint_job:
+                self.root.after_cancel(self.repaint_job)
+            self.repaint_job = self.root.after(40, self.finish_resize)
+
+    def resize_shell(self, event):
+        # Kol tempiamas kraštas, paliekame paskutinį vientisą išdėstymą.
+        def apply():
+            self.resize_job = None
+            self.shell.place(width=event.width, height=event.height)
+            if os.name == "nt":
+                self.finish_resize()
+
+        if self.repaint_job:
+            self.root.after_cancel(self.repaint_job)
+            self.repaint_job = None
+
+        if self.resize_job:
+            self.root.after_cancel(self.resize_job)
+        if self.shell.winfo_manager():
+            self.resize_job = self.root.after(70, apply)
+        else:
+            apply()
+
+    def finish_resize(self):
+        # Palaukiame, kol Tk užbaigs vidinių rėmelių išdėstymą. Atkūrus langą
+        # Windows kartais palieka ankstesnio dydžio pikselius net šoninėje juostoje.
+        self.root.update_idletasks()
+        if self.repaint_job:
+            self.root.after_cancel(self.repaint_job)
+            self.repaint_job = None
+        if self.resize_job or not self.root.winfo_viewable():
+            return
+        # Vien Windows WM_PAINT nepakanka. Tk turi iš naujo nupiešti ir
+        # rėmelių foną tarpuose tarp perkeltų kortelių.
+        self.repaint_tree(self.root)
+        self.root.update_idletasks()
+
+    def repaint_tree(self, widget):
+        if not widget.winfo_viewable():
+            return
+        if isinstance(widget, self.tk.Frame):
+            widget.configure(bg=widget.cget("bg"))
+        widget.event_generate("<Expose>", x=0, y=0,
+                              width=widget.winfo_width(), height=widget.winfo_height())
+        if widget is self.container:
+            self.repaint_tree(self.layers[self.page])
+        else:
+            for child in widget.winfo_children():
+                if not isinstance(child, self.tk.Toplevel):
+                    self.repaint_tree(child)
+
+    def layout_pages(self, event):
+        # Pirmą kartą paruošiame visus puslapius. Toliau dydį keičia tik matomas.
+        for key, layer in self.layers.items():
+            if key == self.page or not layer.winfo_manager():
+                layer.place(width=event.width, height=event.height)
+        self.layers[self.page].tkraise()
+        self.schedule_repaint()
+
+    def skip_hidden(self, widget, step):
+        # Tk laiko ir uždengtus puslapius matomais klaviatūros navigacijai.
+        move = "tk_focusNext" if step > 0 else "tk_focusPrev"
+        hidden = tuple(str(layer) + "." for key, layer in self.layers.items() if key != self.page)
+        target = self.root.tk.call(move, widget)
+        if not str(target).startswith(hidden):
+            return
+        while str(target).startswith(hidden) and str(target) != str(widget):
+            target = self.root.tk.call(move, target)
+        self.root.tk.call("tk::TabToWindow", target)
+        return "break"
+
     def navigate(self, key, focus=None):
         if key not in self.pages:
             return
         if self.page != key:
-            if self.page:
-                self.pages[self.page].pack_forget()
             self.page = key
             page = self.pages[key]
             self.page_title.configure(text=page.title)
             self.page_sub.configure(text=page.subtitle)
             for k, b in self.nav.items():
                 b.set_kind("nav_active" if k == key else "nav")
-            if key == "dashboard":
-                self.cards.pack(side="top", fill="x", padx=self.th.px(19), pady=(self.th.px(6), self.th.px(4)),
-                                before=self.container)
-            else:
-                self.cards.pack_forget()
-            page.pack(fill="both", expand=True, pady=(self.th.px(4), 0))
+            layer = self.layers[key]
+            if layer.winfo_manager():
+                size = self.container.winfo_width(), self.container.winfo_height()
+                if (layer.winfo_width(), layer.winfo_height()) != size:
+                    layer.place(width=size[0], height=size[1])
+                    self.schedule_repaint()
+            layer.tkraise()
             self.gui["page"] = key
-            if key == "settings":
+            if key == "settings" and not page.apply_job:
                 page.load()
             if key in ("stats", "dashboard"):
                 page.refresh()
@@ -545,7 +651,7 @@ class App:
             else:
                 self.root.focus_set()
         if focus and key == "settings":
-            self.root.after(80, lambda: self.pages["settings"].focus_module(focus))
+            self.root.after_idle(lambda: self.page == key and self.pages[key].focus_module(focus))
 
     def open_modules(self):
         self.show()
@@ -1103,6 +1209,11 @@ class App:
         self.show_update_banner()
         self.toast("Gerai – priminsiu kitą kartą paleidus programą (arba Nustatymai → Tikrinti atnaujinimus)", "muted")
 
+    def update_progress(self,button,description=None):
+        self.upd_btn.set(text=button)
+        if description is not None:
+            self.upd_text.configure(text=description)
+
     def start_update(self):
         info = self.update_info
         if self.updating or not info:
@@ -1111,11 +1222,10 @@ class App:
             self.toast("Atnaujinti galima tik .exe versiją", "danger")
             return
         self.updating = True
-        self.upd_btn.set(text="Atsisiunčiama…")
-        self.upd_text.configure(text="Robotas dirba toliau, kol atsisiunčiama.")
+        self.update_progress("Atsisiunčiama…", "Robotas dirba toliau, kol atsisiunčiama.")
 
         def progress(frac):
-            ui.put(("call", lambda: self.upd_btn.set(text=f"Atsisiunčiama {int(frac * 100)}%")))
+            ui.put(("call", lambda: self.update_progress(f"Atsisiunčiama {int(frac * 100)}%")))
 
         def work():
             try:
@@ -1128,13 +1238,11 @@ class App:
 
     def update_failed(self, msg):
         self.updating = False
-        self.upd_btn.set(text="Bandyti dar kartą")
-        self.upd_text.configure(text=f"Nepavyko atnaujinti: {msg}")
+        self.update_progress("Bandyti dar kartą", f"Nepavyko atnaujinti: {msg}")
         print(f"Atnaujinimas nepavyko: {msg}")
 
     def finish_update(self, path):
-        self.upd_btn.set(text="Paleidžiama iš naujo…")
-        self.upd_text.configure(text="Robotas baigia dabartinį veiksmą ir programa pasileis iš naujo.")
+        self.update_progress("Paleidžiama iš naujo…", "Robotas baigia dabartinį veiksmą ir programa pasileis iš naujo.")
         hidden = self.root.state() == "withdrawn"
         args = [a for a in sys.argv[1:] if a not in ("--headless", "--tray")] + (["--tray"] if hidden else [])
         try:
@@ -1243,13 +1351,33 @@ class App:
         self.root.mainloop()
 
 
-def main():
+def main(app_class=App):
     if os.name == "nt":
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # ryškus tekstas didelės raiškos ekranuose
+            if app_class is App:
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)  # ryškus tekstas didelės raiškos ekranuose
         except Exception:
             pass
+    if "--ui-test" in sys.argv:
+        # Izoliuotas lango testas be roboto, naršyklės ir automatinio paleidimo.
+        from datetime import date, timedelta
+        app = App()
+        root = app.root
+        app.ap.header.update(level=40, dollars="10.22m", emeralds="1,914", diamonds="838",
+                             arena=dict(now=2, max=10), bp=dict(now=5, max=10))
+        app.ap.stats["days"] = {
+            (date.today() - timedelta(days=i)).isoformat():
+            dict(earn_dollars=10000 + (i*1371) % 9000, earn_exp=100+i*10, earn_emerald=i, earn_diamonds=i*2)
+            for i in range(30)
+        }
+        app.ap.ctl.enabled = list(app.ap.TASKS)
+        app.navigate("settings" if "--settings" in sys.argv else "dashboard")
+        app.refresh_status(False)
+        root.protocol("WM_DELETE_WINDOW", root.destroy)
+        root.after(60000, root.destroy)
+        root.mainloop()
+        return
     after_update = upd.AFTER_UPDATE_FLAG in sys.argv
     if after_update:
         sys.argv.remove(upd.AFTER_UPDATE_FLAG)
@@ -1272,7 +1400,7 @@ def main():
     if start_hidden:
         sys.argv.remove("--tray")
     try:
-        app = App()
+        app = app_class()
         app.just_updated = after_update
         app.run(start_hidden)
     except Exception:

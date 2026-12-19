@@ -1,7 +1,7 @@
 """
 Surenka AutoPanele.exe (vienas failas, be terminalo lango) pagrindiniame aplanke (vienu aukščiau nei „kodas“).
 
-    py -m pip install pyinstaller pystray pillow playwright
+    py -m pip install pyinstaller pystray pillow playwright PySide6-Essentials
     py kodas\build_exe.py
 
 Duomenys (nustatymai, statistika, žurnalas, naršyklės profilis) – aplanke „duomenys“ šalia AutoPanele.exe.
@@ -21,6 +21,7 @@ WORK = Path(tempfile.gettempdir()) / "autopanele-build"
 def main():
     try:
         import PyInstaller.__main__
+        import PySide6
         import pystray  # noqa: F401
         from PIL import Image  # noqa: F401
     except ImportError as e:
@@ -41,7 +42,7 @@ def main():
             sys.exit("AutoPanele.exe dabar veikia – pirma ją uždaryk (piktograma prie laikrodžio → Išeiti).")
 
     PyInstaller.__main__.run([
-        str(HERE / "autopanele_gui.py"),
+        str(HERE / "autopanele_qt.py"),
         "--name", "AutoPanele",
         "--onefile",
         "--add-data", f"{HERE / 'logo.png'};.",
@@ -52,9 +53,10 @@ def main():
         "--specpath", str(WORK),
         "--paths", str(HERE),
         "--hidden-import", "autopanele",
-        "--hidden-import", "autopanele_ui",
+        "--exclude-module", "tkinter",
         "--hidden-import", "autopanele_moduliai",
-        "--hidden-import", "autopanele_puslapiai",
+        "--exclude-module", "autopanele_puslapiai",
+        "--exclude-module", "autopanele_ui",
         "--hidden-import", "autopanele_keliai",
         "--hidden-import", "autopanele_atnaujinimas",
         "--hidden-import", "pystray._win32",

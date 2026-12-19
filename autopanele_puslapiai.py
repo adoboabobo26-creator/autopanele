@@ -9,7 +9,7 @@ from tkinter import ttk
 from datetime import date, timedelta
 
 import autopanele_moduliai as M
-from autopanele_ui import (DailyTrend, MetricBadge, BarChart, Card, Chips, IconButton, RoundButton, ScrollFrame, Segmented, Switch,
+from autopanele_ui import (DailyTrend, MetricBadge, BarChart, Card, Chips, ModuleTile, RoundButton, ScrollFrame, Segmented, Switch,
                            compact, fmt_int, full, number_entry, parse_int)
 
 FEED_SKIP = re.compile(r"^(Kitas veiksmas|Kitas:|\s*$)")
@@ -161,37 +161,14 @@ class DashboardPage(tk.Frame):
 
     # ----- modulio kortelė -----
     def tile(self, parent, m):
-        th, px, app = self.th, self.th.px, self.app
+        th, app = self.th, self.app
         icon, name, desc = M.MODULES[m]
-        card = Card(parent, th, padx=14, pady=12)
-        c = card.inner
-        top = th.paint(tk.Frame(c), bg="surface")
-        top.pack(fill="x")
         var = tk.BooleanVar(value=False)
-        Switch(top, th, var, bg="surface", command=lambda: app.set_module(m, var.get())).pack(side="right")
-        ic = th.paint(tk.Label(top, text=icon, font=th.f["icon"]), bg="surface", fg="primary")
-        ic.pack(side="left")
-        nm = th.paint(tk.Label(top, text=name, font=th.f["h2"], anchor="w"), bg="surface", fg="text")
-        nm.pack(side="left", padx=(px(8), 0))
-        ds = th.paint(tk.Label(c, text=desc, font=th.f["small"], anchor="w", justify="left", wraplength=px(240)),
-                      bg="surface", fg="muted")
-        ds.pack(fill="x", pady=(px(6), px(8)))
-        c.bind("<Configure>", lambda e, l=ds: l.configure(wraplength=max(px(120), e.width - px(4))), add="+")
-        bottom = th.paint(tk.Frame(c), bg="surface")
-        bottom.pack(fill="x", side="bottom")
-        dot = tk.Canvas(bottom, width=px(8), height=px(8), highlightthickness=0, bd=0)
-        th.paint(dot, bg="surface")
-        dot.pack(side="left", padx=(0, px(6)))
-        st = th.paint(tk.Label(bottom, font=th.f["semi_small"], anchor="w"), bg="surface", fg="muted")
-        st.pack(side="left")
-        IconButton(bottom, th, "play", lambda: app.run_module_now(m), tip="Paleisti dabar").pack(side="right")
+        actions = [("play", "play", "Paleisti dabar", lambda: app.run_module_now(m))]
         if m in M.FIELDS:
-            IconButton(bottom, th, "gear", lambda: app.navigate("settings", focus=m),
-                       tip="Nustatymai ir ribos").pack(side="right")
-        today = th.paint(tk.Label(bottom, font=th.f["small"], anchor="e"), bg="surface", fg="gold")
-        today.pack(side="right", padx=(0, px(6)))
-        self.tiles[m] = {"card": card, "var": var, "icon": ic, "name": nm, "desc": ds, "dot": dot, "status": st,
-                         "today": today, "state": None}
+            actions.append(("gear", "gear", "Nustatymai ir ribos", lambda: app.navigate("settings", focus=m)))
+        card = ModuleTile(parent, th, icon, name, desc, var, lambda: app.set_module(m, var.get()), actions)
+        self.tiles[m] = {"card": card, "var": var, "state": None}
         return card
 
     def relayout(self, e=None):
@@ -212,7 +189,7 @@ class DashboardPage(tk.Frame):
         ap = self.app.ap
         if ap is None:
             return
-        th, p = self.th, self.th.p
+        th = self.th
         ctl = ap.ctl
         enabled = set(ctl.enabled or ap.state.get("enabled") or [])
         running = None
@@ -252,14 +229,9 @@ class DashboardPage(tk.Frame):
             if t["state"] == sig:
                 continue
             t["state"] = sig
-            t["status"].configure(text=txt, fg=p["primary"] if state == "run" else p["muted"])
-            t["today"].configure(text=today)
             dotc = {"off": "faint", "run": "primary", "wait": "gold", "ok": "ok"}[state]
-            t["dot"].delete("all")
-            t["dot"].create_image(0, 0, image=th.rr_image(th.px(8), th.px(8), th.px(4), dotc), anchor="nw")
-            t["name"].configure(fg=p["text"] if on else p["muted"])
-            t["icon"].configure(fg=p["primary"] if on else p["faint"])
-            t["card"].set_border("primary" if state == "run" else "border")
+            t["card"].set_state(txt, "primary" if state == "run" else "muted", today, dotc,
+                                "primary" if state == "run" else "border")
 
         cfg_preset = self.app.current_preset()
         for pid, b in self.preset_btns.items():

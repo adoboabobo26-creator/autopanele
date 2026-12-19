@@ -256,7 +256,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.0"                   # didinti, kai siunčiama nauja versija
+VERSION = "5.1"                   # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros
@@ -5101,6 +5101,30 @@ def fm_drag(page, src_sel, square_index):
     return True
 
 
+FM_ENTER_TIMEOUT = 20            # tiek sekundžių laukiama, kol žaidimas nupieš mygtuką „Įeiti“
+
+
+def fm_enter_button(page, timeout=FM_ENTER_TIMEOUT):
+    """
+    Matomas mygtukas „Įeiti“. Žaidimo duomenys (GraphQL) ateina anksčiau, nei žaidimas nupiešia lentelę, todėl
+    laukiama, kol mygtukas atsiras; pakeliui uždaromi iššokę langai (pvz. pirmo apsilankymo paaiškinimas).
+    """
+    waited = 0.0
+    while True:
+        btn = next((b for b in visible_elements(page, "button, .btn-round")
+                    if (b.text_content() or "").strip().upper() == "ĮEITI"), None)
+        if btn or waited >= timeout:
+            return btn
+        if waited >= 5:  # mygtukas vis dar nematomas – gal jį dengia iššokęs langas
+            for close in visible_elements(page, ".custom-popup-js .btn-popup-close, .popup .btn-popup-close"):
+                try:
+                    press(close)
+                except PlaywrightError:
+                    pass
+        nap(1)
+        waited += 1
+
+
 def fashion_magazine_task(page, path, left_sec=None):
     """Mados žurnalas: įeina į zoną, naudoja nemokamus priedus ir ėjimus už smaragdus pagal figūrų tikimybes."""
     if fm_daily_limit() == 0:
@@ -5132,11 +5156,11 @@ def _fashion_magazine(page, path, spy):
         if wait_free > 0 or price.get("credits") or price.get("emeralds"):
             log.info("Mados žurnalas: nemokamai įeiti bus galima po %s.", fmt_duration(wait_free or 3600))
             return max(60, wait_free or 3600) + COOLDOWN_BUFFER_SEC
-        btn = page.query_selector("button:has-text('ĮEITI')")
+        btn = fm_enter_button(page)
         if not btn:
-            log.info("Mados žurnalas: mygtuko „Įeiti“ nerasta.")
+            log.info("Mados žurnalas: mygtuko „Įeiti“ nerasta – bandysiu po 15 min.")
             want_html()
-            return 3600
+            return 15 * 60
         start = len(spy.items)
         press(btn)
         body = spy.wait("EnterRandomZone", start, timeout=15)

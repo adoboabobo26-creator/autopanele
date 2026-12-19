@@ -14,4 +14,4 @@ Atnaujinimai ateina patys – programoje atsiras mygtukas **Atnaujinti**.
 
 ## Kodas
 
-`.py` failai – programos kodas. Surinkti `.exe`: `py build_exe.py` (reikia Python ir `pip install pyinstaller pystray pillow playwright`).
+`.py` failai – programos kodas. Surinkti `.exe`: `py build_exe.py` (reikia Python ir `pip install pyinstaller pystray pillow playwright PySide6-Essentials`).
