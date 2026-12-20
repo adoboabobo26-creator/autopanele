@@ -1,1 +1,1 @@
-Pataisyta: jei svetainė veikia, o robotas ilgai rašo „Svetainė nepasiekiama“, naršyklė dabar paleidžiama iš naujo pati – nebereikia uždaryti ir vėl atidaryti AutoPanelės.
+Arena prieš mašinos priedą: energija nebelaikoma pilna, o taupoma tiek, kad iki priedo pradžios atsistatytų iki maks. − 1. Atsistatymas nebesustoja, o arena tikrinama retai (iki priedo ar kas valandą), ne kas kelias minutes.

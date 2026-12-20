@@ -256,7 +256,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.2"                   # didinti, kai siunčiama nauja versija
+VERSION = "5.3"                   # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros
@@ -2770,7 +2770,7 @@ def energy_watch(h):
         e = h.get(kind)
         if not e or not e.get("max") or e.get("now") is None or task not in ctl.enabled:
             continue
-        if kind == "arena" and arena_keep() and e["now"] < e["max"]:
+        if kind == "arena" and e["now"] <= arena_keep():
             continue  # taupoma mašinos priedui – arena dabar nekviečiama
         if kind == "arena" and state.get("league_off_since"):
             continue  # lyga nevyksta – arenos neskubinti
@@ -2846,9 +2846,10 @@ def energy_snapshot(kind):
 
 def arena_keep():
     """
-    Kiek arenos energijos palikti nepanaudotos: artėjant mašinos priedui (paskutinės ~(maks.−1)×15 min.) energija
-    taupoma iki maks.−1 (perteklius vis tiek išleidžiamas – kad neprarastume atsistatymo), o aktyvavus priedą –
-    išleidžiama visa. Jei taupyti nereikia – 0.
+    Kiek arenos energijos palikti nepanaudotos artėjant mašinos priedui. Laikoma tiek, kad iki priedo pradžios
+    energija atsistatytų iki maks.−1: (maks.−1) − taškų, kurie dar spės atsistatyti (suapvalinta į viršų). Pvz. maks.
+    10, taškas kas 10 min., priedas po 1 val. – laikoma 3, priedo pradžioje bus 9. Taip energija niekada nepasiekia
+    maks. anksčiau laiko ir atsistatymas nesustoja. Aktyvavus priedą – išleidžiama visa. Jei taupyti nereikia – 0.
     """
     car = state.get("car") or {}
     if not (CAR_AUTO_ACTIVATE and CAR_BANK_ARENA) or "masina" not in ctl.enabled:
@@ -2859,10 +2860,28 @@ def arena_keep():
     ready_at = now if car.get("ready") else car.get("ready_at")
     if not ready_at:
         return 0
-    maxe = ((header.get("arena") or {}).get("max")) or 10
-    if ready_at - now <= (maxe - 1) * regen_sec("arena"):
-        return max(0, maxe - 1)
-    return 0
+    e = header.get("arena") or {}
+    maxe = e.get("max") or 10
+    return max(0, maxe - 1 - arena_points_until(max(0, ready_at - now)))
+
+
+def arena_points_until(sec):
+    """Kiek arenos energijos taškų atsistatys per sec sekundžių. Tiksliai – pagal žaidimo laikmatį „kitas taškas po“."""
+    point = regen_sec("arena")
+    e = header.get("arena") or {}
+    nxt = e.get("next")
+    if nxt and e.get("now") is not None and e["now"] < (e.get("max") or 0) and header.get("t"):
+        nxt -= time.monotonic() - header["t"]
+        if 0 < nxt <= point:
+            return 0 if nxt > sec else 1 + int((sec - nxt) // point)
+    return int(sec // point)  # laikmatis nežinomas – be dalinio taško
+
+
+def arena_keep_wait():
+    """Taupant priedui: po kiek sekundžių vėl ateiti į areną – priedo pradžioje, bet ne rečiau nei ENERGY_MAX_WAIT_MIN."""
+    car = state.get("car") or {}
+    left = (car.get("ready_at") or time.time()) - time.time()
+    return int(max(5 * 60, min(ENERGY_MAX_WAIT_MIN * 60, left)))
 
 
 LEAGUE_OFF_WINDOWS = []          # neprivaloma: [(savaitės diena 0=pirm., "HH:MM", "HH:MM"), ...] – kada arenos lyga neveikia
@@ -2956,6 +2975,11 @@ def duels_task(page):
     snap = energy_snapshot("arena")
     wait = duels_visit(page)
     left = number(page, SEL_ARENA_ENERGY)
+    keep = arena_keep()
+    if keep and left is not None and left <= keep:
+        # taupoma priedui: energija auga kartu su riba, todėl grįžtama priedo pradžioje (ar bent kas valandą)
+        energy_remember("arena", left)
+        return arena_keep_wait()
     return energy_wait(snap, left) or wait
 
 
@@ -2968,11 +2992,14 @@ def duels_visit(page):
     if not energy:
         return None
     keep = arena_keep()
-    if keep and energy <= keep:
-        log.info("Arena: taupoma energija mašinos priedui (%d/%d) – kovos priedo metu.", energy, keep + 1)
-        return None
     if keep:
-        log.info("Arena: taupoma mašinos priedui – kovojama tik virš %d.", keep)
+        boost = (state.get("car") or {}).get("ready_at")
+        at = f" (priedas {when(boost)})" if boost and boost > time.time() else ""
+        if energy <= keep:
+            log.info("Arena: taupoma mašinos priedui%s – laikoma iki %d, kol atsistatys iki %d.", at, keep,
+                     ((header.get("arena") or {}).get("max") or 10) - 1)
+            return None
+        log.info("Arena: taupoma mašinos priedui%s – kovojama iki %d.", at, keep)
     spend(page, SEL_ARENA_ENERGY, SEL_CHALLENGE, keep=keep, label="Iššūkis", stat="arena",
           before_click=lambda: mark_existing(page, SEL_ARENA_AWARD),
           after_click=lambda: read_arena_rewards(page))
