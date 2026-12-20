@@ -1,0 +1,61 @@
+"""Run with python test_atsigavimas.py. No browser or network: a stuck browser is simulated."""
+import unittest
+from unittest.mock import MagicMock, patch
+import autopanele as A
+
+
+def stuck_page():
+    page = MagicMock()
+    page.is_closed.return_value = False
+    return page
+
+
+TIMEOUT = A.PlaywrightError("Timeout 30000ms exceeded.")
+
+
+class StuckBrowserTest(unittest.TestCase):
+    def test_site_up_but_browser_stuck_restarts_browser(self):
+        # Svetainė atsako, bet naršyklė vis tiek nieko neatidaro – ji turi būti paleista iš naujo.
+        with patch.object(A, "is_logged_in", side_effect=TIMEOUT), \
+             patch.object(A, "site_reachable", return_value=True), \
+             patch.object(A, "nap"):
+            with self.assertRaises(A.RelaunchRequested):
+                A.ensure_session(stuck_page(), creds={"el_pastas": "x", "slaptazodis": "y"}, headless=True)
+
+    def test_site_really_down_keeps_waiting(self):
+        # Svetainė tikrai neveikia – naršyklė nepaleidžiama iš naujo, tiesiog laukiama toliau.
+        calls = []
+
+        def fail(page):
+            calls.append(1)
+            if len(calls) >= 4:
+                raise A.QuitRequested
+            raise TIMEOUT
+
+        with patch.object(A, "is_logged_in", side_effect=fail), \
+             patch.object(A, "site_reachable", return_value=False), \
+             patch.object(A, "nap"):
+            with self.assertRaises(A.QuitRequested):
+                A.ensure_session(stuck_page(), creds={"el_pastas": "x", "slaptazodis": "y"}, headless=True)
+        self.assertEqual(len(calls), 4)
+
+    def test_single_blip_does_not_restart(self):
+        # Vienas nepavykęs bandymas – dar ne priežastis paleisti naršyklę iš naujo.
+        results = [TIMEOUT, True]
+
+        def once(page):
+            r = results.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        reachable = MagicMock(return_value=True)
+        with patch.object(A, "is_logged_in", side_effect=once), \
+             patch.object(A, "site_reachable", reachable), \
+             patch.object(A, "nap"):
+            A.ensure_session(stuck_page(), creds={"el_pastas": "x", "slaptazodis": "y"}, headless=True)
+        reachable.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

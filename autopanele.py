@@ -256,7 +256,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.1"                   # didinti, kai siunčiama nauja versija
+VERSION = "5.2"                   # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros
@@ -9541,6 +9541,17 @@ def login(page, creds, headless, interactive):
     log.info("Prisijungta.")
 
 
+def site_reachable(timeout=15):
+    """Ar svetainė atsako, tikrinant be roboto naršyklės. Bet koks HTTP atsakymas (net klaida) reiškia, kad veikia."""
+    try:
+        urllib.request.urlopen(BASE_URL, timeout=timeout).close()
+        return True
+    except urllib.error.HTTPError:
+        return True
+    except Exception:
+        return False
+
+
 def ensure_session(page, creds, headless, first=False, force=False):
     """Prieš kiekvieną užduočių grupę patikrina, ar prisijungta; jei ne – prisijungia."""
     attempt = quick = 0
@@ -9566,6 +9577,11 @@ def ensure_session(page, creds, headless, first=False, force=False):
                 nap(3)
                 continue
             log.warning("Svetainė nepasiekiama: %s", str(e).splitlines()[0])
+            # Jei svetainė atsako, o naršyklė vis tiek ne, užstrigo pati naršyklė (pvz. pakibęs skirtukas) –
+            # tame pačiame lange bandyti galima be galo, todėl ji paleidžiama iš naujo.
+            if not first and attempt >= 1 and site_reachable():
+                log.warning("Svetainė veikia, bet naršyklė nieko neatidaro – naršyklė paleidžiama iš naujo.")
+                raise RelaunchRequested
         attempt += 1
         if first and attempt >= 3:
             notify_problem(MSG_LOGIN_3X, wait=True)

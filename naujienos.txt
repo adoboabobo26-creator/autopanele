@@ -1,3 +1,1 @@
-Naujas programos langas: skydelis, nustatymai, statistika ir žurnalas atskiruose puslapiuose.
-Langas sklandžiau keičia dydį ir nebemirga.
-Mados žurnalas: laukiama, kol žaidimas parodys mygtuką „Įeiti“, uždaromi iššokę langai; nepavykus bandoma po 15 min., o ne po valandos.
+Pataisyta: jei svetainė veikia, o robotas ilgai rašo „Svetainė nepasiekiama“, naršyklė dabar paleidžiama iš naujo pati – nebereikia uždaryti ir vėl atidaryti AutoPanelės.
