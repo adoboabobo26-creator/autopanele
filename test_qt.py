@@ -65,7 +65,7 @@ class WindowTest(unittest.TestCase):
                 self.assertIs(a.stack.currentWidget(),a.pages[key])
                 self.paint()
                 if key=="stats":
-                    for i in [1,2,0]:
+                    for i in [1,2,3,0]:
                         a.pages[key].select(view=i)
                         self.paint()
 

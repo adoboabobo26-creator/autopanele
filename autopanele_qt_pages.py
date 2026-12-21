@@ -378,7 +378,7 @@ class Stats(QWidget):
         self.ranges = {n:button(head,f"{n} d.",lambda d=n:self.select(days=d),"small",check=True) for n in (7,30,90)}
         head.addStretch()
         self.views = [button(head,t,lambda v=i:self.select(view=v),"small",check=True)
-                      for i,t in enumerate(("Apžvalga","Grafikai","Lentelė"))]
+                      for i,t in enumerate(("Apžvalga","Grafikai","Lentelė","Renginiai"))]
         self.stack = QStackedWidget()
         layout.addWidget(self.stack,1)
         overview = QWidget()
@@ -420,6 +420,22 @@ class Stats(QWidget):
         self.table.setSortingEnabled(True)
         self.table.sortItems(0,Qt.DescendingOrder)
         self.stack.addWidget(self.table)
+        self.events = QTableWidget(0,6)
+        self.events.setHorizontalHeaderLabels(["Renginys","Išleista smaragdų","Per 30 d.","Gauta","Smaragdų už vieną","Papildomai gauta"])
+        self.events.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.events.setAlternatingRowColors(True)
+        self.events.verticalHeader().hide()
+        self.stack.addWidget(self.events)
+
+    def show_events(self):
+        rows = self.app.ap.event_profit()
+        self.events.setRowCount(len(rows))
+        for i,e in enumerate(rows):
+            each = "–" if e["each"] is None else f"{e['each']:.1f}".replace(".",",")
+            for j,text in enumerate([e["name"],full(e["spent"]),full(e["spent30"]),f"{full(e['got'])} ({e['unit']})",
+                                     each,self.app.ap.event_extra_text(e["extra"])]):
+                self.events.setItem(i,j,QTableWidgetItem(text))
+        self.events.resizeColumnsToContents()
 
     def select(self,days=None,metric=None,view=None):
         if days:
@@ -436,6 +452,9 @@ class Stats(QWidget):
             check(b,d==self.days)
         for i,b in enumerate(self.views):
             check(b,i==view)
+        if view==3:
+            self.show_events()
+            return
         rows = history(self.app.ap,self.days)
         if view==2:
             t = self.table

@@ -1,1 +1,5 @@
-Arena prieš mašinos priedą: energija nebelaikoma pilna, o taupoma tiek, kad iki priedo pradžios atsistatytų iki maks. − 1. Atsistatymas nebesustoja, o arena tikrinama retai (iki priedo ar kas valandą), ne kas kelias minutes.
+Pranešimas Windows'e, kai robotas užstringa ar nepasiekia žaidimo (Discord nebūtinas).
+Priedai ir arena: energija sutaupoma ir išleidžiama, kai veikia populiarumo priedai (su jais laimima ~97 % kovų, be jų ~72 %). Įjunk modulį „Populiarumo priedai“.
+Statistikoje – naujas skirtukas „Renginiai“: kiek smaragdų išleista ir kas už juos gauta.
+Išsaugotas slaptažodis užšifruojamas.
+Pataisyta: „Patikrinti viską“, kai žaidimas nepasiekiamas; teleportacijos zonos, dovanų pirkimas, Mados žurnalo laiko pratęsimas.

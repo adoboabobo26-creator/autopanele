@@ -1081,6 +1081,14 @@ class App:
             except Exception:
                 pass
 
+    def alert(self, text):
+        """Windows pranešimas prie laikrodžio – kai robotui reikia dėmesio (veikia ir be Discord)."""
+        try:
+            if self.tray is not None:
+                self.tray.notify(text[:250], f"{APP_NAME} – reikia dėmesio")
+        except Exception:
+            traceback.print_exc()
+
     def start_tray(self):
         try:
             import pystray
@@ -1260,6 +1268,7 @@ class App:
             import autopanele as ap
             self.ap = ap
             ap.ctl.ask_dialog = self.ask_dialog
+            ap.ctl.alert = lambda text: ui.put(("call", lambda: self.alert(text)))
             if FROZEN:
                 ensure_chromium()
             # Naršyklė pagal nutylėjimą paslėpta (be lango); „Rodyti naršyklę“ įsimenama

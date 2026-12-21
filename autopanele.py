@@ -16,6 +16,12 @@ Užduotys įjungiamos / išjungiamos komanda „u“, visos komandos – „?“
 Failai: autopanele-busena.json (būsena ir nustatymai), autopanele-statistika.json, autopanele-dienos.csv.
 """
 
+if __name__ == "__main__":   # paleista tiesiogiai: renginių failai importuoja modulį „autopanele“, todėl jis turi būti vienas
+    import autopanele
+
+    autopanele.main()
+    raise SystemExit
+
 import argparse
 import getpass
 import json
@@ -33,9 +39,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import urllib.request
 import queue
-from collections import Counter, deque
-import functools
-import itertools
+from collections import deque
 from urllib.parse import urlparse
 
 
@@ -62,6 +66,7 @@ def load_local_env(path=APP_DIR / ".env"):
 
 load_local_env()
 
+import autopanele_apsauga as apsauga
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
@@ -256,7 +261,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.3"                   # didinti, kai siunčiama nauja versija
+VERSION = "5.4"                   # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros
@@ -313,7 +318,8 @@ DAILY_MAX_TRIES = 3              # jei nepavyksta – tiek bandymų per parą, p
 GRID_EVENT_PATH = "/events/teleport.php?event_id=565"   # teleportacijos renginio puslapis (atnaujinamas automatiškai)
 GRID_MAX_PRICE = 1               # mokėti ne daugiau tiek smaragdų už langelį
 GRID_MAX_PER_ROUND = 5           # ne daugiau tiek langelių per vieną kartą
-TELEPORT_ZONE = "lygiai"         # kur keliauti: "lygiai" – mažiausiai surinkta zona (joje daugiausia dar nerastų daiktų), "pirma" – pirma nesurinkta
+TELEPORT_ZONE = "viena"          # kur keliauti: "viena" – po vieną zoną iki galo (labiausiai pradėta; už užbaigtą zoną – priedas),
+                                 # "lygiai" – mažiausiai surinkta zona, "pirma" – pirma nesurinkta. Užrakintos zonos praleidžiamos.
 TELEPORT_TRAVEL_AFTER = 0        # nemokamai keliauti tik po tiek valandos (kad 8 val. zonoje būtų, kai kompiuteris įjungtas)
 MAP_DAILY_EMERALDS = 300         # žemėlapis: ne daugiau tiek smaragdų per parą (keičiama komanda „zemelapis <N>“; 0 – nežaisti)
 MAP_MAX_PRICE = 2                # žemėlapis: langelis – ne brangiau nei tiek smaragdų (be bandymų kaina būna deimantais – tada nespaudžiama)
@@ -337,7 +343,8 @@ CAR_AUTO_ACTIVATE = True         # mašinos priedą (Pasitikėjimas +40 %, Išti
 CAR_BANK_ARENA = True            # ...ir prieš tai susitaupyti arenos energijos, kad priedo metu būtų daugiau kovų
 CAR_READY_CHECK_MIN = 180        # kai mašinos priedas paruoštas – kas tiek tikrinti (ir priminti terminale)
 TASK_FAIL_ALERT = 3              # Discord: pažymėti, kai ta pati užduotis nepavyksta tiek kartų iš eilės
-STUCK_ALERT_HOURS = 6            # Discord: pažymėti, kai tiek valandų nėra nei taškų, nei išleistos energijos
+STUCK_ALERT_HOURS = 2            # pranešti (Windows ir Discord), kai tiek valandų nėra nei taškų, nei išleistos energijos
+OFFLINE_ALERT_MIN = 60           # pranešti, kai prie žaidimo nepavyksta prisijungti jau tiek minučių
 
 STALL_LIMIT = 5                  # kiek paspaudimų iš eilės be pokyčio, kol perkraunama / nutraukiama
 MAX_CLICKS = 300                 # saugiklis – daugiausiai paspaudimų viename cikle
@@ -514,6 +521,8 @@ class Control:
     takeover_left = 0     # kiek sekundžių liko iki automatinio grąžinimo (neveiklumas)
     takeover_restore_headless = False
     can_takeover = False  # tik kai veikia tvarkaraštis (ne prisijungiant)
+    run_all_later = False  # „n“ paspausta, kol žaidimas nepasiekiamas – viskas patikrinama, kai prisijungiama
+    alert = None          # GUI: (tekstas) – Windows pranešimas prie laikrodžio
     ask_dialog = None     # GUI: (rūšis, tekstas, numatytas) -> True / False / tekstas – žaidėjos atsakymas
 
 
@@ -1782,6 +1791,9 @@ MSG_TASK_FAILING = [
     "Žvilgtelėk į autopanele.log!!! 🔍👀",
 ]
 MSG_TASK_OK = "🎉🩹 **{task}** vėl veikia!!! Pasveiko pati, kaip tikra superpanelė!!! 💪✨"
+MSG_OFFLINE = [
+    "📡🙈 Jau {minutes} min. nepasiekiu žaidimo!!! Bandau toliau, bet gal žvilgtelėk į kompiuterį? 👀",
+]
 MSG_STUCK = [
     "🧊🤖🧊 Robotas jau **{hours} val.** neuždirbo nė vieno taško ir neišleido nė lašo energijos!!! 😨 "
     "Sustingo kaip ledo skulptūra!!! ❄️🗿 Gal pažiūrėk, kas vyksta?!? 👀🙏",
@@ -1925,8 +1937,34 @@ def emit_task_report(task, before_stats, completed, failed):
     except Exception as exc:
         log.warning("Drama task feed unavailable (%s)", type(exc).__name__)
 
+def alert_text(pool, kw):
+    """Trumpas ir aiškus Windows pranešimo tekstas (Discord'e – linksmesnis, iš sąrašo)."""
+    if pool is MSG_STUCK:
+        return f"Robotas užstrigo: jau {kw['hours']} val. nieko nenuveikė. Atidaryk programą ir pažiūrėk žurnalą."
+    if pool is MSG_OFFLINE:
+        return f"Robotas jau {kw['minutes']} min. nepasiekia žaidimo. Bando toliau pats."
+    if pool is MSG_WRONG_PASSWORD:
+        return "Netinka el. paštas arba slaptažodis – robotas sustojo."
+    if pool is MSG_LOGIN_3X:
+        return "Nepavyko prisijungti 3 kartus iš eilės – robotas sustojo. Patikrink internetą."
+    if pool is MSG_SESSION_LOOP:
+        return "Žaidimas vis atjungia robotą. Gal žaidi kitame lange ar telefone?"
+    if pool in (MSG_NO_CREDS, MSG_MANUAL_LOGIN):
+        return "Reikia prisijungti prie žaidimo – robotas laukia tavęs."
+    if pool is MSG_CRASH:
+        return f"Robotas sustojo dėl klaidos: {kw.get('err', '')}"
+    if pool is MSG_TASK_FAILING:
+        return f"Nepavyksta užduotis: {kw.get('task', '')}."
+    return "Robotui reikia dėmesio – pažiūrėk žurnalą."
+
+
 def notify_problem(pool, wait=False, **kw):
-    """Problema: atsitiktinis tekstas iš sąrašo + pažymėjimas."""
+    """Problema: Windows pranešimas (veikia ir be Discord) + atsitiktinis tekstas iš sąrašo su pažymėjimu Discord'e."""
+    try:
+        if ctl.alert:
+            ctl.alert(alert_text(pool, kw))
+    except Exception as e:
+        log.debug("Windows pranešimas neparodytas: %s", e)
     notify(random.choice(pool).format(**kw), wait=wait, ping=True)
 
 
@@ -2121,7 +2159,7 @@ def mark_progress():
 
 def stuck_watchdog():
     """
-    Atskira gija: jei STUCK_ALERT_HOURS val. nėra nei taškų, nei išleistos energijos – pažymi Discord'e
+    Atskira gija: jei STUCK_ALERT_HOURS val. nėra nei taškų, nei išleistos energijos – praneša (Windows ir Discord)
     (veikia ir tada, kai užduotis „pakibo“). Pauzė ir kompiuterio miegas laikas neskaičiuojami.
     """
     last_tick, alerted = time.time(), False
@@ -2135,7 +2173,8 @@ def stuck_watchdog():
         if idle >= STUCK_ALERT_HOURS * 3600 and not alerted:
             alerted = True
             log.warning("Jau %d val. nėra nei taškų, nei išleistos energijos – gal kas nors užstrigo?", idle // 3600)
-            notify_problem(MSG_STUCK, hours=int(idle // 3600))
+            if not offline["alerted"]:  # apie nepasiekiamą žaidimą jau pranešta
+                notify_problem(MSG_STUCK, hours=int(idle // 3600))
         elif idle < STUCK_ALERT_HOURS * 3600 and alerted:
             alerted = False
             log.info("Robotas vėl dirba.")
@@ -2323,6 +2362,42 @@ def day_streak(days):
     return streak
 
 
+# Renginių nauda: (pavadinimas, išleisti smaragdai, kiek gauta, ko gauta, uždarbio šaltinis arba None)
+EVENT_PROFIT = [
+    ("Žemėlapis", "map_emeralds", "map_found", "daiktai", "map"),
+    ("Soliteris", "sol_emeralds", "sol_gifts", "dovanos", None),
+    ("Kauliukai", "dice_emeralds", "dice_combos", "kombinacijos", None),
+    ("Atminties žaidimas", "memory_emeralds", "memory_items", "prizai", "memory"),
+    ("Lentelė", "board_emeralds", "board_items", "daiktai", None),
+    ("Lošimų automatas", "slot_emeralds", "slot_items", "daiktai", None),
+    ("Langeliai", "blocks_emeralds", "blocks_items", "daiktai", None),
+    ("Mados žurnalas", "fm_emeralds", "fm_figures", "figūros", None),
+    ("Dovanos", "gifts_emeralds", "gifts_opened", "dovanos", "gifts"),
+    ("Teleportacija", "grid_emeralds", "grid_found", "daiktai", None),
+    ("Skambučiai vaikinui", "bf_call_emeralds", "bf_calls", "širdelės", None),
+]
+
+
+def event_profit():
+    """Kiekvieno žaisto renginio išlaidos ir nauda nuo statistikos pradžios – brangiausias prizas viršuje."""
+    total, days = stats["total"], stats.get("days", {})
+    recent = [v for k, v in sorted(days.items())[-30:] if v]
+    out = []
+    for name, spend_key, got_key, unit, src in EVENT_PROFIT:
+        spent, got = total.get(spend_key, 0), total.get(got_key, 0)
+        if not spent and not got:
+            continue
+        out.append({"name": name, "spent": spent, "got": got, "unit": unit,
+                    "each": spent / got if got else None,
+                    "spent30": sum(d.get(spend_key, 0) for d in recent),
+                    "extra": dict(stats.get("by_source", {}).get(src) or {}) if src else {}})
+    return sorted(out, key=lambda x: (x["each"] is not None, -(x["each"] or 0), -x["spent"]))
+
+
+def event_extra_text(extra):
+    return ", ".join(f"{fmt(v)} {EARN_SHORT.get(k, k.replace('earn_', ''))}" for k, v in extra.items() if v)
+
+
 def economy_report():
     """Ekonomika: kiek uždirbta ir išleista (pagal šaltinį), grynasis balansas, rekordai, tendencijos, efektyvumas."""
     save_stats()
@@ -2369,6 +2444,17 @@ def economy_report():
     if fp_in or fp_out:
         out += ["Mados taškai", row("gauta / išleista", fmt(fp_in), fmt(fp_out), "")]
     out.append("-" * W)
+
+    # Renginių nauda
+    profit = event_profit()
+    if profit:
+        out.append(row("Renginiai", "Išleista sm.", "Gauta", "Sm. už 1"))
+        for e in profit:
+            out.append(row(f"{e['name']} ({e['unit']})", fmt(e["spent"]), fmt(e["got"]),
+                           fmt_dec(e["each"]) if e["each"] is not None else "–"))
+            if e["extra"]:
+                out.append(f"      ir dar: {event_extra_text(e['extra'])}")
+        out.append("-" * W)
 
     # Efektyvumas
     out.append("Efektyvumas")
@@ -2771,7 +2857,7 @@ def energy_watch(h):
         if not e or not e.get("max") or e.get("now") is None or task not in ctl.enabled:
             continue
         if kind == "arena" and e["now"] <= arena_keep():
-            continue  # taupoma mašinos priedui – arena dabar nekviečiama
+            continue  # taupoma priedui – arena dabar nekviečiama
         if kind == "arena" and state.get("league_off_since"):
             continue  # lyga nevyksta – arenos neskubinti
         if (e["now"] >= min(e["max"] - ENERGY_GAP, math.ceil(e["max"] * ENERGY_WATCH_SHARE))
@@ -2844,25 +2930,34 @@ def energy_snapshot(kind):
     return dict(e, t=header.get("t", time.monotonic()), kind=kind)
 
 
+def arena_targets():
+    """
+    Kam taupoma arenos energija: [(kada, kam), ...]. Mašinos priedui – jo pradžiai; populiarumo priedams – laikui,
+    kada jie bus panaudoti (state["boost_plan_at"], žr. boosters_task).
+    """
+    now = time.time()
+    out = []
+    car = state.get("car") or {}
+    if CAR_AUTO_ACTIVATE and CAR_BANK_ARENA and "masina" in ctl.enabled and car.get("active_until", 0) <= now:
+        ready_at = now if car.get("ready") else car.get("ready_at")
+        if ready_at:
+            out.append((ready_at, "mašinos priedui"))
+    plan = state.get("boost_plan_at") or 0
+    if plan and "priedai" in ctl.enabled and now - plan < BOOST_PLAN_STALE_SEC:
+        out.append((plan, "populiarumo priedams"))
+    return out
+
+
 def arena_keep():
     """
-    Kiek arenos energijos palikti nepanaudotos artėjant mašinos priedui. Laikoma tiek, kad iki priedo pradžios
+    Kiek arenos energijos palikti nepanaudotos artėjant priedui. Laikoma tiek, kad iki priedo pradžios
     energija atsistatytų iki maks.−1: (maks.−1) − taškų, kurie dar spės atsistatyti (suapvalinta į viršų). Pvz. maks.
     10, taškas kas 10 min., priedas po 1 val. – laikoma 3, priedo pradžioje bus 9. Taip energija niekada nepasiekia
     maks. anksčiau laiko ir atsistatymas nesustoja. Aktyvavus priedą – išleidžiama visa. Jei taupyti nereikia – 0.
     """
-    car = state.get("car") or {}
-    if not (CAR_AUTO_ACTIVATE and CAR_BANK_ARENA) or "masina" not in ctl.enabled:
-        return 0
     now = time.time()
-    if car.get("active_until", 0) > now:
-        return 0
-    ready_at = now if car.get("ready") else car.get("ready_at")
-    if not ready_at:
-        return 0
-    e = header.get("arena") or {}
-    maxe = e.get("max") or 10
-    return max(0, maxe - 1 - arena_points_until(max(0, ready_at - now)))
+    maxe = (header.get("arena") or {}).get("max") or 10
+    return max([0] + [maxe - 1 - arena_points_until(max(0, at - now)) for at, _ in arena_targets()])
 
 
 def arena_points_until(sec):
@@ -2879,8 +2974,8 @@ def arena_points_until(sec):
 
 def arena_keep_wait():
     """Taupant priedui: po kiek sekundžių vėl ateiti į areną – priedo pradžioje, bet ne rečiau nei ENERGY_MAX_WAIT_MIN."""
-    car = state.get("car") or {}
-    left = (car.get("ready_at") or time.time()) - time.time()
+    now = time.time()
+    left = min([at for at, _ in arena_targets()] or [now]) - now
     return int(max(5 * 60, min(ENERGY_MAX_WAIT_MIN * 60, left)))
 
 
@@ -2993,13 +3088,13 @@ def duels_visit(page):
         return None
     keep = arena_keep()
     if keep:
-        boost = (state.get("car") or {}).get("ready_at")
-        at = f" (priedas {when(boost)})" if boost and boost > time.time() else ""
+        boost, whom = min(arena_targets())
+        at = f"{whom} ({when(boost)})" if boost > time.time() else whom
         if energy <= keep:
-            log.info("Arena: taupoma mašinos priedui%s – laikoma iki %d, kol atsistatys iki %d.", at, keep,
+            log.info("Arena: taupoma %s – laikoma iki %d, kol atsistatys iki %d.", at, keep,
                      ((header.get("arena") or {}).get("max") or 10) - 1)
             return None
-        log.info("Arena: taupoma mašinos priedui%s – kovojama iki %d.", at, keep)
+        log.info("Arena: taupoma %s – kovojama iki %d.", at, keep)
     spend(page, SEL_ARENA_ENERGY, SEL_CHALLENGE, keep=keep, label="Iššūkis", stat="arena",
           before_click=lambda: mark_existing(page, SEL_ARENA_AWARD),
           after_click=lambda: read_arena_rewards(page))
@@ -4549,10 +4644,29 @@ TP_ZONES_JS = """sel => [...document.querySelectorAll(sel)].map((z, i) => {
     const t = s => { const e = z.querySelector(s); return e ? e.textContent.trim() : ''; };
     const m = t('.items-count').match(/(\\d+)\\s*\\/\\s*(\\d+)/);
     const btn = z.querySelector('.travel-to-zone button');
+    const tag = btn && btn.querySelector('.price-tag');
     return {i, name: t('.zone-name'), have: m ? +m[1] : null, total: m ? +m[2] : null,
             active: z.classList.contains('active'), button: !!btn,
-            paid: !!(btn && btn.querySelector('[class*="credit"], [class*="diamond"]'))};
+            locked: z.classList.contains('locked') || !!z.querySelector('.status-icon.locked'),
+            // bet kokia kaina (deimantai, smaragdai, doleriai) – kelionė mokama, nespaudžiama
+            paid: !!(btn && (btn.querySelector('[class*="credit"], [class*="diamond"], [class*="emerald"], [class*="dollar"]')
+                             || (tag && !tag.classList.contains('hidden') && /[1-9]/.test(tag.textContent))))};
 })"""
+
+
+def tp_pick_zone(zones, mode=None):
+    """Į kurią zoną keliauti (arba None). Užrakintos ir surinktos zonos praleidžiamos.
+    "viena" – labiausiai pradėta zona (kad ji būtų užbaigta ir gautas priedas; jei nė viena nepradėta – pirma),
+    "lygiai" – mažiausiai surinkta, "pirma" – pirma sąraše."""
+    mode = mode or TELEPORT_ZONE
+    open_ = [z for z in zones if z.get("total") and (z.get("have") or 0) < z["total"] and not z.get("locked")]
+    if not open_:
+        return None
+    if mode == "lygiai":
+        return min(open_, key=lambda z: (z.get("have") or 0) / z["total"])
+    if mode == "pirma":
+        return open_[0]
+    return max(open_, key=lambda z: ((z.get("have") or 0) / z["total"], -z["i"]))
 
 TP_TIMER_JS = """() => {
     const t = [...document.querySelectorAll('span.timer')]
@@ -4634,16 +4748,16 @@ def seconds_until_allowed(ts):
 def teleport_travel(page):
     """Nemokama kelionė į zoną. Grąžina (ar nukeliauta, po kiek sekundžių vėl tikrinti)."""
     zones = page.evaluate(TP_ZONES_JS, SEL_TP_ZONE)
-    unfinished = [z for z in zones if z["total"] and z["have"] < z["total"]]
     # pastaba: klasė „active“ nereiškia „čia esi“ – kai kelionė nemokama, ją turi visos zonos
-    log.info("Zonos: %s", ", ".join(f"{z['name']} {z['have']}/{z['total']}" for z in zones))
-    if not unfinished:
+    log.info("Zonos: %s", ", ".join(f"{z['name']} {z['have']}/{z['total']}" + (" (užrakinta)" if z.get("locked") else "")
+                                    for z in zones))
+    target = tp_pick_zone(zones)
+    if not target:
+        if any(z.get("locked") for z in zones):
+            log.info("Neužrakintos zonos surinktos, kitos dar užrakintos – tikrinsiu po 6 val.")
+            return False, 6 * 3600
         log.info("Visos zonos surinktos.")
         return False, 12 * 3600
-    if TELEPORT_ZONE == "lygiai":
-        target = min(unfinished, key=lambda z: z["have"] / z["total"])
-    else:
-        target = unfinished[0]
 
     # laikmatis matomas zonos aprašyme
     page.evaluate("([sel, i]) => { const b = document.querySelectorAll(sel)[i].querySelector('.open-zone-details-button');"
@@ -4710,21 +4824,33 @@ def read_event_type_tiles(page):
     return {t["type"]: t["name"] or t["type"] for t in page.evaluate(EVENT_TYPE_TILES_JS)}
 
 
+EVENT_TYPE_NOT_EVENT = {"all-events"}  # filtro „Visi žaidimai“ – ne renginio tipas
+
+
 def note_event_types(found):
     """Įsimena žaidimo renginių tipus ir praneša, kurių robotas dar nemoka (išsamiai – kai atsiranda naujų)."""
+    found = {t: n for t, n in (found or {}).items() if t not in EVENT_TYPE_NOT_EVENT}
     if not found:
         return
     known = state.get("event_types_all") if isinstance(state.get("event_types_all"), dict) else {}
+    if any(t in known for t in EVENT_TYPE_NOT_EVENT):  # senas įrašas – „Visi žaidimai“ išmetamas ir suvestinė parodoma iš naujo
+        known = {t: n for t, n in known.items() if t not in EVENT_TYPE_NOT_EVENT}
+        new_summary = True
+    else:
+        new_summary = False
     new = [t for t in found if t not in known]
     known.update(found)
     state["event_types_all"] = known
     state["event_types_checked"] = time.time()
     save_state()
-    if not new:
+    if not new and not new_summary:
         return
     missing = sorted(t for t in known if t not in EVENT_HANDLERS)
-    log.info("Žaidimo renginių tipų: %d, robotas moka %d.%s", len(known), len(known) - len(missing),
-             (" Dar nemoka: " + ", ".join(f"{known[t]} ({t})" for t in missing)) if missing else " Moka visus!")
+    untested = sorted(t for t in known if t in EVENT_HANDLERS and event_type_untested(t))
+    log.info("Žaidimo renginių tipų: %d, robotas moka %d.%s%s", len(known), len(known) - len(missing),
+             (" Dar nemoka: " + ", ".join(f"{known[t]} ({t})" for t in missing)) if missing else " Moka visus!",
+             (" Dar nė karto nežaista (bus renkami pirmiausia): " + ", ".join(f"{known[t]} ({t})" for t in untested))
+             if untested else "")
     fresh = [t for t in new if t not in EVENT_HANDLERS]
     if fresh and len(new) < len(known):  # ne pirmas skaitymas – iš tiesų atsirado naujas tipas
         log.warning("Žaidime atsirado naujas renginio tipas, kurio robotas nemoka: %s.",
@@ -4764,53 +4890,6 @@ def catalog_event_types(page):
     return True
 
 
-# ----------------------------------------------------------------------------
-# Dovanų renginys: keksiukai gaunami laimint dvikovas arenoje. Kai jų užtenka – perkama DIDŽIAUSIA dovana
-# (keksiukai + smaragdai), atidaroma nemokamai, kai baigiasi laukimas (arba iš karto – „dovanos dabar“).
-# Deimantais niekada nemokama: spaudžiamas tik mygtukas su keksiukų ir smaragdų kaina.
-# ----------------------------------------------------------------------------
-GIFTS_JS = """() => {
-    const num = e => e ? (parseInt((e.textContent || '').replace(/\\D/g, '')) || 0) : null;
-    const price = tag => tag ? num(tag.querySelector('.discount-price') || tag.querySelector('.price') || tag) : null;
-    const vis = e => !!e && e.getClientRects().length > 0;
-    const t = document.querySelector('.gifts-free-open b');
-    return {
-        cupcakes: num(document.querySelector('.gifts-header-currency-icon .header-currency-tries')),
-        freeIn: t ? t.textContent.trim() : '',
-        gifts: [...document.querySelectorAll('.gift-item-wrapper')].map(w => {
-            const size = ['small', 'medium', 'big'].find(c => w.classList.contains(c)) || '';
-            const buy = [...w.querySelectorAll('.buy-gift-buttons-row button')].find(b =>
-                b.querySelector('.price-tag-currency') && b.querySelector('.price-tag-emeralds') && !b.querySelector('.price-tag-credits'));
-            const open = w.querySelector('.consume-gift-button-wrapper button');
-            return {size, count: num(w.querySelector('.gifts-count')) || 0,
-                    cup: buy ? price(buy.querySelector('.price-tag-currency')) : null,
-                    em: buy ? price(buy.querySelector('.price-tag-emeralds')) : null,
-                    open: vis(open), openEm: open && open.querySelector('.price-tag-emeralds') ? price(open.querySelector('.price-tag-emeralds')) : 0,
-                    openCredits: !!(open && open.querySelector('[class*=credits], [class*=diamond]'))};
-        })};
-}"""
-GIFT_SIZES = {"small": "mažą", "medium": "vidutinę", "big": "didžiausią"}
-GIFT_REWARDS_SEL = ".gifts-rewards-won-screen .thumbnail-container-js"
-
-
-def gifts_spent_today():
-    st = state.get("gifts_spent")
-    return st["em"] if isinstance(st, dict) and st.get("day") == game_day() else 0
-
-
-def gifts_add_spent(n):
-    st = state.get("gifts_spent")
-    if not isinstance(st, dict) or st.get("day") != game_day():
-        st = state["gifts_spent"] = {"day": game_day(), "em": 0}
-    st["em"] += n
-    count("gifts_emeralds", n, quiet=True)
-    save_state()
-
-
-def gifts_daily_limit():
-    v = state.get("gifts_daily_emeralds", GIFTS_DAILY_EMERALDS)
-    return v if isinstance(v, int) and v >= 0 else GIFTS_DAILY_EMERALDS
-
 
 def header_emeralds(page):
     try:
@@ -4819,9 +4898,11 @@ def header_emeralds(page):
         return 0
 
 
+
 def emerald_reserve():
     v = state.get("emerald_reserve", EMERALD_RESERVE)
     return v if isinstance(v, int) and v >= 0 else EMERALD_RESERVE
+
 
 
 def reserve_allows(cost, what, page=None):
@@ -4839,218 +4920,11 @@ def reserve_allows(cost, what, page=None):
     return False
 
 
-def gifts_close_popups(page):
-    """Uždaro pasiūlymų (pirkimų už pinigus) langus – tik kryželiu."""
-    page.evaluate("""() => [...document.querySelectorAll('.btn-popup-close, .btn-close-popup')]
-        .filter(b => b.getClientRects().length).forEach(b => b.click())""")
-    nap(1)
+from renginiai.dovanos import (  # noqa: E402,F401
+    GIFTS_JS, GIFT_SIZES, GIFT_REWARDS_SEL, gifts_spent_today, gifts_add_spent, gifts_daily_limit,
+    gifts_close_popups, gifts_open, gifts_record_opened, gifts_wait_bought, gifts_task,
+)
 
-
-def gifts_open(page, g, left_sec):
-    """Atidaro vieną tos rūšies dovaną (nemokamai arba, jei leista, už smaragdus). Grąžina True, jei atidaryta."""
-    if g["openCredits"]:
-        return False
-    cost = g["openEm"] or 0
-    if cost:
-        late = left_sec is not None and left_sec < 2 * 3600  # renginys tuoj baigsis – geriau atidaryti nei prarasti
-        if not (state.get("gifts_open_now") or late):
-            return False
-        if gifts_spent_today() + cost > gifts_daily_limit() or header_emeralds(page) - cost < GIFTS_KEEP_EMERALDS:
-            return False
-        if not reserve_allows(cost, "Dovanos", page):
-            return False
-    btn = page.query_selector(f".gift-item-wrapper.{g['size']} .consume-gift-button-wrapper button")
-    if not btn or not btn.is_visible():
-        return False
-    press(btn)
-    if not wait_for(page, GIFT_REWARDS_SEL, timeout=12):
-        log.warning("Dovana neatsidarė – stabdoma.")
-        want_html()
-        return False
-    nap(1.5)
-    earned = {}
-    for r in page.evaluate(SEASON_REWARDS_JS, GIFT_REWARDS_SEL):
-        if r.get("kind") and r.get("amount"):
-            key = SEASON_KINDS.get(r["kind"], "earn_" + r["kind"].replace("-", "_"))
-            earned[key] = earned.get(key, 0) + r["amount"]
-    items = page.evaluate("""sel => [...document.querySelectorAll(sel)].filter(t => !t.querySelector(
-        '.thumbnail-currency:not(.hidden)')).length""", GIFT_REWARDS_SEL)
-    if cost:
-        gifts_add_spent(cost)
-    count("gifts_opened", quiet=True)
-    count_earnings(f"Dovana ({g['size']})" + (f", daiktų {items}" if items else ""), earned, src="gifts")
-    ok = page.query_selector(".gifts-rewards-won-screen button")
-    if ok and ok.is_visible():
-        press(ok)
-    nap(1.5)
-    return True
-
-
-def gifts_task(page, path, left_sec=None):
-    limit = gifts_daily_limit()
-    open_page(page, path, quiet=True)
-    if not wait_for(page, ".gifts-list-wrapper", timeout=15):
-        log.info("Dovanų renginys neatsidarė – tikrinsiu po valandos.")
-        return 3600
-    nap(2)
-    gifts_close_popups(page)
-    st = page.evaluate(GIFTS_JS)
-    # 1) jau nupirktos dovanos – atidaryti (nemokamai, kai baigėsi laukimas)
-    opened = 0
-    for g in st["gifts"]:
-        for _ in range(min(g["count"], 10)):
-            if not g["open"] or not gifts_open(page, g, left_sec):
-                break
-            opened += 1
-            st = page.evaluate(GIFTS_JS)
-            g = next(x for x in st["gifts"] if x["size"] == g["size"])
-    # 2) pirkti didžiausią, kai užtenka keksiukų (paskutinėmis valandomis – didžiausią įperkamą)
-    bought = 0
-    late = left_sec is not None and left_sec < GIFTS_LAST_HOURS * 3600
-    while limit and bought < 5:
-        st = page.evaluate(GIFTS_JS)
-        cup = st["cupcakes"] or 0
-        order = [g for g in st["gifts"] if g["size"] == "big"] if not late else \
-            sorted(st["gifts"], key=lambda g: -(g["cup"] or 0))
-        g = next((g for g in order if g["cup"] and g["em"] is not None and cup >= g["cup"]), None)
-        if not g:
-            break
-        if gifts_spent_today() + g["em"] > limit:
-            log.info("Dovanos: šiandien jau išleista %d smaragdų (riba %d).", gifts_spent_today(), limit)
-            break
-        if header_emeralds(page) - g["em"] < GIFTS_KEEP_EMERALDS:
-            log.info("Dovanos: smaragdų per mažai (paliekama bent %d).", GIFTS_KEEP_EMERALDS)
-            break
-        if not reserve_allows(g["em"], "Dovanos", page):
-            break
-        btn = page.query_selector(f".gift-item-wrapper.{g['size']} .buy-gift-buttons-row button:has(.price-tag-currency)")
-        if not btn or btn.query_selector(".price-tag-credits") or not btn.query_selector(".price-tag-emeralds"):
-            log.warning("Dovanų pirkimo mygtukas atrodo kitaip nei tikėtasi – nespaudžiama.")
-            break
-        press(btn)
-        if not wait_for(page, ".gifts-purchase-popup-wrapper", timeout=10):
-            log.warning("Dovanos pirkimas nepatvirtintas – stabdoma.")
-            want_html()
-            break
-        nap(1)
-        gifts_add_spent(g["em"])
-        count("gifts_bought", quiet=True)
-        bought += 1
-        log.info("Dovanos: nupirkta %s dovana (%d keksiukų + %d smaragdų).", GIFT_SIZES.get(g["size"], g["size"]), g["cup"], g["em"])
-        later = page.query_selector(".gifts-purchase-popup-wrapper .buttons-row button:not(.btn-price-tag)")
-        if later and later.is_visible():
-            press(later)  # atidaroma vėliau – žr. 1) (iš karto tik su „dovanos dabar“)
-        nap(1.5)
-        if state.get("gifts_open_now") or late:
-            st = page.evaluate(GIFTS_JS)
-            g2 = next((x for x in st["gifts"] if x["size"] == g["size"]), None)
-            if g2 and g2["open"] and gifts_open(page, g2, left_sec):
-                opened += 1
-    st = page.evaluate(GIFTS_JS)
-    big = next((g for g in st["gifts"] if g["size"] == "big"), {})
-    waiting = sum(g["count"] for g in st["gifts"])
-    log.info("Dovanos: keksiukų %s%s, laukia atidarymo %d%s.", st["cupcakes"],
-             f" / {big.get('cup')} didžiausiai" if big.get("cup") else "", waiting,
-             f" (nemokamai po {st['freeIn']})" if waiting and st["freeIn"] else "")
-    free_in = parse_duration(st["freeIn"]) if waiting and st["freeIn"] else None
-    wait = 60 * 60  # keksiukai kaupiasi per dvikovas
-    if free_in:
-        wait = min(wait, free_in + 60) if free_in < 3600 else wait
-    return wait
-
-
-# ----------------------------------------------------------------------------
-# Mados žurnalas (fashion_magazine): 11x11 lentelėje paslėptos žvaigždžių figūros (kaip „laivų mūšis“).
-# Figūrų formos – iš žaidimo kodo; kiekviena užbaigta figūra = drabužis, visos zonos figūros = papildomas prizas.
-# Ėjimas kainuoja smaragdus (3), ėjimai atsistato laikui bėgant. KAI ĖJIMŲ NĖRA, ŽAIDIMAS LANGELĮ ATIDARO UŽ
-# DEIMANTUS BE PERSPĖJIMO – todėl prieš kiekvieną paspaudimą tikrinami ėjimai ir kainos ženkliukas, o deimantams
-# sumažėjus užduotis sustabdoma. Nemokami priedai (5 langelių linija, 3x3) tempiami ant tikėtiniausios vietos.
-# Zonos laikas (4 val.) pratęsiamas už smaragdus, kad neprarastume pusiau rastų figūrų.
-# ----------------------------------------------------------------------------
-FM_DAILY_EMERALDS = 250          # mados žurnalas: ne daugiau tiek smaragdų per parą („zurnalas <N>“; 0 – nežaisti)
-FM_EXTEND_BEFORE_MIN = 25        # pratęsti zonos laiką, kai liko mažiau nei tiek minučių (jei dar yra figūrų)
-FM_TRY_SEC = 20 * 60             # ėjimas atsistato maždaug kas tiek (tikslus laikas – iš žaidimo)
-FM_MAX_ACTIONS = 12              # saugiklis vienam apsilankymui
-FM_FIGURES = {
-    1: [[1]], 2: [[1, 1]], 3: [[1, 1, 1]], 4: [[1, 1, 1, 1]], 5: [[1, 1, 1, 1, 1]],
-    6: [[1, 1, 1], [1, 0, 0]], 7: [[1, 1, 1, 1], [1, 0, 0, 0]], 8: [[1, 0], [1, 1]],
-    9: [[1, 1, 1], [1, 1, 1], [1, 1, 1]], 10: [[1, 1], [1, 1]], 11: [[1, 1], [1, 1], [1, 1]],
-}
-FM_SQUARE_SEL = ".zone-grid .inside .square"
-
-
-def fm_orientations(fid):
-    shape = [(r, c) for r, row in enumerate(FM_FIGURES.get(fid, [[1]])) for c, v in enumerate(row) if v]
-    out, cells = [], shape
-    for _ in range(4):
-        mr, mc = min(r for r, _ in cells), min(c for _, c in cells)
-        norm = frozenset((r - mr, c - mc) for r, c in cells)
-        if norm not in out:
-            out.append(norm)
-        cells = [(c, -r) for r, c in cells]
-    return out
-
-
-def fm_placements(fid, n, empty, completed):
-    res = []
-    for shape in fm_orientations(fid):
-        h = max(r for r, _ in shape) + 1
-        w = max(c for _, c in shape) + 1
-        for r0 in range(n - h + 1):
-            for c0 in range(n - w + 1):
-                cells = frozenset((r0 + r, c0 + c) for r, c in shape)
-                if not (cells & empty) and not (cells & completed):
-                    res.append(cells)
-    return res
-
-
-def fm_density(n, empty, stars, completed, figures):
-    """Kiek galimų figūrų išdėstymų dengia kiekvieną neatidarytą langelį (rastos žvaigždės – didelis svoris)."""
-    known = empty | stars | completed
-    dens = {}
-    for fid in figures:
-        for cells in fm_placements(fid, n, empty, completed):
-            hit = len(cells & stars)
-            weight = (1 + 50 * hit) if stars else 1
-            for cell in cells - known:
-                dens[cell] = dens.get(cell, 0) + weight
-    return dens
-
-
-def fm_choose(n, empty, stars, completed, figures):
-    dens = fm_density(n, empty, stars, completed, figures)
-    if not dens:
-        return None, dens
-    top = max(dens.values())
-    best = sorted(c for c, v in dens.items() if v == top)
-    return random.choice(best), dens
-
-
-def fm_booster_target(n, dens, shape_cells):
-    best, best_score = None, 0
-    h = max(r for r, _ in shape_cells) + 1
-    w = max(c for _, c in shape_cells) + 1
-    for r0 in range(n - h + 1):
-        for c0 in range(n - w + 1):
-            score = sum(dens.get((r0 + r, c0 + c), 0) for r, c in shape_cells)
-            if score > best_score:
-                best, best_score = (r0, c0), score
-    return best, best_score
-
-
-def fm_spent_today():
-    st = state.get("fm_spent")
-    return st["em"] if isinstance(st, dict) and st.get("day") == game_day() else 0
-
-
-def fm_add_spent(n):
-    state["fm_spent"] = {"day": game_day(), "em": fm_spent_today() + int(n)}
-    save_state()
-
-
-def fm_daily_limit():
-    v = state.get("fm_daily_emeralds", FM_DAILY_EMERALDS)
-    return v if isinstance(v, int) and v >= 0 else FM_DAILY_EMERALDS
 
 
 class FmSpy:
@@ -5084,23 +4958,6 @@ class FmSpy:
         return None
 
 
-def fm_parse(zone_info):
-    mp = zone_info["map"]
-    n = len(mp)
-    cells = [(r, c, mp[r][c]) for r in range(n) for c in range(n)]
-    empty = {(r, c) for r, c, v in cells if v["is_opened"] and v["value"] == "+"}
-    stars = {(r, c) for r, c, v in cells if v["is_opened"] and v["value"] == "P"}
-    done = {(r, c) for r, c, v in cells if v["is_opened"] and v["value"] == "S"}
-    return n, empty, stars, done
-
-
-def fm_figures_left(info):
-    zone = next((z for z in info["zones_info"] if z["id"] == info.get("active_zone_id")), None)
-    if not zone:
-        return []
-    return [f for rw in zone["rewards"]["regular"] if (rw.get("owned_amount") or 0) < (rw.get("total_amount") or 1)
-            for f in (rw.get("figures") or [])]
-
 
 def fm_credits(page):
     try:
@@ -5109,327 +4966,14 @@ def fm_credits(page):
         return None
 
 
-def fm_drag(page, src_sel, square_index):
-    src = page.query_selector(src_sel)
-    squares = page.query_selector_all(FM_SQUARE_SEL)
-    if not src or square_index >= len(squares):
-        return False
-    a, b = src.bounding_box(), squares[square_index].bounding_box()
-    if not a or not b:
-        return False
-    x0, y0 = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
-    x1, y1 = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
-    page.mouse.move(x0, y0)
-    page.mouse.down()
-    for k in range(1, 16):
-        page.mouse.move(x0 + (x1 - x0) * k / 15, y0 + (y1 - y0) * k / 15)
-        page.wait_for_timeout(40)
-    page.mouse.up()
-    return True
+from renginiai.mados_zurnalas import (  # noqa: E402,F401
+    FM_DAILY_EMERALDS, FM_EXTEND_BEFORE_MIN, FM_TRY_SEC, FM_MAX_ACTIONS, FM_FIGURES, FM_SQUARE_SEL, fm_orientations,
+    fm_placements, fm_density, fm_choose, fm_booster_target, fm_spent_today, fm_add_spent, fm_daily_limit, fm_parse,
+    fm_figures_left, fm_drag, FM_ENTER_TIMEOUT, fm_enter_button, fashion_magazine_task, _fashion_magazine,
+    fm_time_left, fm_extend_reserve, fm_extend_price_text, fm_extend_note, FM_EXTEND_CONFIRM_JS, fm_extend,
+    fm_after_open,
+)
 
-
-FM_ENTER_TIMEOUT = 20            # tiek sekundžių laukiama, kol žaidimas nupieš mygtuką „Įeiti“
-
-
-def fm_enter_button(page, timeout=FM_ENTER_TIMEOUT):
-    """
-    Matomas mygtukas „Įeiti“. Žaidimo duomenys (GraphQL) ateina anksčiau, nei žaidimas nupiešia lentelę, todėl
-    laukiama, kol mygtukas atsiras; pakeliui uždaromi iššokę langai (pvz. pirmo apsilankymo paaiškinimas).
-    """
-    waited = 0.0
-    while True:
-        btn = next((b for b in visible_elements(page, "button, .btn-round")
-                    if (b.text_content() or "").strip().upper() == "ĮEITI"), None)
-        if btn or waited >= timeout:
-            return btn
-        if waited >= 5:  # mygtukas vis dar nematomas – gal jį dengia iššokęs langas
-            for close in visible_elements(page, ".custom-popup-js .btn-popup-close, .popup .btn-popup-close"):
-                try:
-                    press(close)
-                except PlaywrightError:
-                    pass
-        nap(1)
-        waited += 1
-
-
-def fashion_magazine_task(page, path, left_sec=None):
-    """Mados žurnalas: įeina į zoną, naudoja nemokamus priedus ir ėjimus už smaragdus pagal figūrų tikimybes."""
-    if fm_daily_limit() == 0:
-        return 6 * 3600
-    spy = FmSpy(page)
-    try:
-        return _fashion_magazine(page, path, spy)
-    finally:
-        spy.close()
-
-
-def _fashion_magazine(page, path, spy):
-    start = len(spy.items)
-    open_page(page, path, quiet=True)
-    body = spy.wait("FashionMagazine", start, timeout=15)
-    if not body:
-        log.info("Mados žurnalas: puslapio duomenų negauta – bandysiu po 30 min.")
-        want_html()
-        return 30 * 60
-    info = body["data"]["fashionmagazine"]["EventInfo"]
-    if info.get("is_event_completed"):
-        log.info("Mados žurnalas: renginys užbaigtas.")
-        return 12 * 3600
-    credits0 = fm_credits(page)
-    if not info.get("active_zone_id"):
-        wait_free = max(0, int(info.get("next_free_game_time") or 0) - time.time()) if (info.get("next_free_game_time") or 0) > 10 ** 9 \
-            else int(info.get("next_free_game_time") or 0)
-        price = info.get("price_enter_zone") or {}
-        if wait_free > 0 or price.get("credits") or price.get("emeralds"):
-            log.info("Mados žurnalas: nemokamai įeiti bus galima po %s.", fmt_duration(wait_free or 3600))
-            return max(60, wait_free or 3600) + COOLDOWN_BUFFER_SEC
-        btn = fm_enter_button(page)
-        if not btn:
-            log.info("Mados žurnalas: mygtuko „Įeiti“ nerasta – bandysiu po 15 min.")
-            want_html()
-            return 15 * 60
-        start = len(spy.items)
-        press(btn)
-        body = spy.wait("EnterRandomZone", start, timeout=15)
-        if not body:
-            return 10 * 60
-        count("fm_zones", note=body["data"]["fashionmagazine"]["EnterRandomZoneMutation"]["zone_info"]["name"])
-        nap(3)
-        start = len(spy.items)
-        open_page(page, path, quiet=True)
-        body = spy.wait("FashionMagazine", start, timeout=15)
-        if not body:
-            return 10 * 60
-        info = body["data"]["fashionmagazine"]["EventInfo"]
-    zi = info["zone_info"]
-    figures = fm_figures_left(info)
-    zone_name = zi.get("name") or "?"
-    wait_for(page, FM_SQUARE_SEL, timeout=15)
-    actions = 0
-    while figures and actions < FM_MAX_ACTIONS:
-        n, empty, stars, done = fm_parse(zi)
-        cell, dens = fm_choose(n, empty, stars, done, figures)
-        if cell is None:
-            break
-        # 1) nemokami priedai (jų kaina deimantais – niekada neperkami; naudojami tik turimi)
-        booster = next((b for b in zi.get("boosters_info") or [] if (b.get("own_amount") or 0) > 0), None)
-        if booster:
-            shape = {(r, c) for r, row in enumerate(booster["squares"]) for c, v in enumerate(row) if v}
-            anchor, score = fm_booster_target(n, dens, shape)
-            if anchor:
-                h = max(r for r, _ in shape) + 1
-                w = max(c for _, c in shape) + 1
-                centre = (anchor[0] + h // 2, anchor[1] + w // 2)
-                start = len(spy.items)
-                if fm_drag(page, f".fm-booster-{booster['id']}", centre[0] * n + centre[1]):
-                    body = spy.wait("OpenGridBox", start)
-                    if body:
-                        d = body["data"]["fashionmagazine"]["OpenGridBoxMutation"]
-                        if d.get("status") == 1 and d.get("zone_info"):
-                            zi = d["zone_info"]
-                            count("fm_boosters", note=f"{len(shape)} langelių")
-                            actions += 1
-                            figures = fm_after_open(d, figures)
-                            continue
-                log.info("Mados žurnalas: priedo panaudoti nepavyko – toliau be jo.")
-                zi = dict(zi, boosters_info=[b for b in zi["boosters_info"] if b is not booster])
-                continue
-        # 2) ėjimai už smaragdus – tik kai jų yra ir kaina tikrai smaragdais
-        osi = zi.get("open_square_info") or {}
-        tries = int(osi.get("emerald_tries_amount") or 0)
-        price = int(osi.get("open_square_price_emeralds") or 0)
-        if tries <= 0 or not price:
-            break
-        if fm_spent_today() + price > fm_daily_limit():
-            log.info("Mados žurnalas: šiandien išleista %d/%d smaragd. – daugiau neatidaroma.", fm_spent_today(), fm_daily_limit())
-            break
-        if not reserve_allows(price, "Mados žurnalas", page):
-            break
-        tag = page.query_selector(".zone-grid-price-area-wrapper .square-price-tag")
-        if not tag or "icon-currency-emeralds" not in (tag.get_attribute("class") or "").split():
-            log.info("Mados žurnalas: kaina ne smaragdais – nespaudžiama.")
-            break
-        r, c = cell
-        start = len(spy.items)
-        press(page.query_selector_all(FM_SQUARE_SEL)[r * n + c])
-        body = spy.wait("OpenGridBox", start)
-        if not body:
-            log.warning("Mados žurnalas: atsakymo negauta – stabdoma.")
-            break
-        d = body["data"]["fashionmagazine"]["OpenGridBoxMutation"]
-        if d.get("status") != 1 or not d.get("zone_info"):
-            log.info("Mados žurnalas: žaidimas nepriėmė ėjimo (%s).", d.get("message"))
-            break
-        zi = d["zone_info"]
-        fm_add_spent(price)
-        count("fm_emeralds", price, quiet=True)
-        v = zi["map"][r][c]["value"]
-        count("fm_opened", note=f"{r + 1} eil., {c + 1} stulp.: " + {"+": "tuščia", "P": "ŽVAIGŽDĖ", "S": "FIGŪRA BAIGTA"}.get(v, v))
-        if v in ("P", "S"):
-            count("fm_stars", quiet=True)
-        figures = fm_after_open(d, figures)
-        actions += 1
-        credits = (d.get("lady_stats") or {}).get("credits")
-        if credits0 is not None and credits is not None and credits < credits0:
-            log.warning("Mados žurnalas: DEIMANTŲ SUMAŽĖJO (%s → %s) – užduotis sustabdoma!", credits0, credits)
-            notify_problem(MSG_TASK_FAILING, task="mados žurnalas (deimantai)", n=1)
-            state["fm_daily_emeralds"] = 0
-            save_state()
-            return 12 * 3600
-        random_delay()
-    # 3) zonos laikas: pratęsti, kad neprarastume pusiau rastų figūrų
-    until = int(zi.get("zone_active_until_time") or 0)
-    left = until - time.time() if until > 10 ** 9 else 0
-    extra = zi.get("additional_time_info") or {}
-    ext_price = (extra.get("price") or {})
-    if (figures and 0 < left < FM_EXTEND_BEFORE_MIN * 60 and extra.get("can_buy_time")
-            and ext_price.get("emeralds") and not ext_price.get("credits")
-            and fm_spent_today() + ext_price["emeralds"] <= fm_daily_limit()
-            and reserve_allows(ext_price["emeralds"], "Mados žurnalas", page)):
-        btn = page.query_selector("button:has-text('PRATĘSTI LAIKĄ'), button:has-text('Pratęsti laiką')")
-        if btn:
-            start = len(spy.items)
-            press(btn)
-            if spy.wait("ExtendTimeInZone", start):
-                fm_add_spent(ext_price["emeralds"])
-                count("fm_extended", note=f"{ext_price['emeralds']} smaragd.")
-                left += int(extra.get("duration") or 4 * 3600)
-    n, empty, stars, done = fm_parse(zi)
-    osi = zi.get("open_square_info") or {}
-    tries = int(osi.get("emerald_tries_amount") or 0)
-    mx = int(osi.get("max_emerald_tries_amount") or 3)
-    nxt = int(osi.get("timeleft_until_next_try") or 0)
-    nxt = nxt - time.time() if nxt > 10 ** 9 else nxt
-    log.info("Mados žurnalas „%s“: figūrų liko %d, žvaigždžių rasta %d, atidaryta %d/%d | ėjimų %d/%d | šiandien %d/%d smaragd.",
-             zone_name, len(figures), len(stars) + len(done), len(empty) + len(stars) + len(done), n * n,
-             tries, mx, fm_spent_today(), fm_daily_limit())
-    if not figures:
-        return 5 * 60  # zona baigta – netrukus kita
-    wait = (max(0, nxt) + max(0, mx - tries - 1) * FM_TRY_SEC + 30) if nxt else FM_TRY_SEC
-    wait = max(120, min(wait, 60 * 60))
-    if left > 0:
-        wait = min(wait, max(120, left - FM_EXTEND_BEFORE_MIN * 60 + 60))
-    return wait
-
-
-def fm_after_open(d, figures):
-    """Po atidarymo: užbaigtos figūros (gauti drabužiai) pašalinamos iš paieškos."""
-    got = (d.get("rewards") or {}).get("regular") or []
-    for rw in got:
-        for f in rw.get("figures") or []:
-            if f in figures:
-                figures = list(figures)
-                figures.remove(f)
-        count("fm_figures", note=rw.get("name") or "drabužis")
-    if (d.get("rewards") or {}).get("final"):
-        count("fm_zone_done", note=(d.get("zone_info") or {}).get("name") or "")
-    return figures
-
-
-# ----------------------------------------------------------------------------
-# Kauliukai (renginys „dice“): 6 zonos po 6–8 daiktų; daiktas laimimas surinkus jo kauliukų kombinaciją(-as)
-# (3–4 kauliukai, pvz. 2-4-6-6). Žaidime ridenami 5 kauliukai, ne daugiau 3 kartų; tarp ridenimų pasirinkti
-# kauliukai užšaldomi. Viename žaidime atsiimama viena kombinacija – tada žaidimas baigiasi.
-# KAINOS: naujas žaidimas nemokamas kas 40 min. (kitaip 3 deimantai), kiekvienas ridenimas – 2 smaragdai,
-# o po 3-io ridenimo kitas ridenimas kainuoja DEIMANTUS. Todėl: žaidimas pradedamas tik kai jis nemokamas,
-# ridenama tik kai mygtuke smaragdų kaina (ne deimantų), deimantams sumažėjus užduotis sustabdoma.
-# Daiktas ir užšaldomi kauliukai renkami pagal tikslią tikimybę (dinaminis programavimas per visas baigtis).
-# ----------------------------------------------------------------------------
-DICE_DAILY_EMERALDS = 300        # kauliukai: ne daugiau tiek smaragdų per parą („kauliukai <N>“; 0 – nežaisti)
-DICE_ROLL_MAX_PRICE = 2          # kauliukai: ridenimas – ne brangiau nei tiek smaragdų
-DICE_FREE_GAME_SEC = 40 * 60     # nemokamas žaidimas kas tiek (tikslus laikas – iš žaidimo)
-DICE_N = 5                       # kiek kauliukų ridenama
-DICE_SEL_START = ".dice-machine-controls .new-game-btn-and-timer > button"
-DICE_SEL_ROLL = ".dice-machine-controls > button"
-DICE_SEL_DIE = ".throwable-dices-wrapper .throwable-dice"
-DICE_SEL_COMBO = ".dice-combinations-wrapper .dice-combination"
-DICE_SEL_ZONE = ".zones-wrapper .dice-zone-selector-outer .dice-zone"
-DICE_SEL_REWARD = ".zone-rewards-wrapper .rewards-wrapper .reward"
-
-
-def _dice_outcomes(n):
-    out = []
-    for combo in itertools.combinations_with_replacement(range(1, 7), n):
-        ways = math.factorial(n)
-        for v in Counter(combo).values():
-            ways //= math.factorial(v)
-        out.append((combo, ways / 6 ** n))
-    return out
-
-
-DICE_OUTCOMES = {n: _dice_outcomes(n) for n in range(DICE_N + 1)}
-
-
-def dice_contains(dice, combo):
-    have = Counter(dice)
-    return all(have[v] >= k for v, k in Counter(combo).items())
-
-
-def dice_keep_candidates(dice, combos):
-    """Prasmingi užšaldymo variantai: kauliukai, tinkantys vienai kombinacijai arba kelių sąjungai (jei telpa)."""
-    have = Counter(dice)
-    cands = {()}
-    for mask in range(1, 1 << len(combos)):
-        need = Counter()
-        for i, cmb in enumerate(combos):
-            if mask >> i & 1:
-                need |= Counter(cmb)
-        keep = tuple(sorted((have & need).elements()))
-        if len(keep) <= DICE_N:
-            cands.add(keep)
-    return cands
-
-
-def dice_solver(combos):
-    """Grąžina (value, best_keep): value(kept, rolls) – tikimybė surinkti bent vieną kombinaciją."""
-    combos = tuple(tuple(sorted(c)) for c in combos)
-
-    @functools.lru_cache(maxsize=None)
-    def value(kept, rolls):
-        if rolls <= 0:
-            return 0.0
-        total = 0.0
-        for out, p in DICE_OUTCOMES[DICE_N - len(kept)]:
-            dice = tuple(sorted(kept + out))
-            if any(dice_contains(dice, c) for c in combos):
-                total += p
-            elif rolls > 1:
-                total += p * max(value(k, rolls - 1) for k in dice_keep_candidates(dice, combos))
-        return total
-
-    def best_keep(dice, rolls):
-        return max(((k, value(k, rolls)) for k in dice_keep_candidates(dice, combos)),
-                   key=lambda t: (t[1], -len(t[0])))
-
-    return value, best_keep
-
-
-def dice_open_combos(reward):
-    return [[d["value"] for d in c["dice"]] for c in reward.get("combinations") or [] if not c.get("claimed")]
-
-
-def dice_spent_today():
-    st = state.get("dice_spent")
-    return st["em"] if isinstance(st, dict) and st.get("day") == game_day() else 0
-
-
-def dice_add_spent(n):
-    state["dice_spent"] = {"day": game_day(), "em": dice_spent_today() + int(n)}
-    save_state()
-    count("dice_emeralds", n, quiet=True)
-
-
-def dice_daily_limit():
-    v = state.get("dice_daily_emeralds", DICE_DAILY_EMERALDS)
-    return v if isinstance(v, int) and v >= 0 else DICE_DAILY_EMERALDS
-
-
-def dice_button_price(page, selector):
-    """Mygtuko kainos ženkliukas: ('credits'|'emeralds'|'dollars'|None, suma). Mygtuko nėra – ('missing', 0)."""
-    return page.evaluate("""sel => { const b = document.querySelector(sel); if (!b) return ['missing', 0];
-        const t = b.querySelector('[class*="price-tag-"]'); if (!t) return [null, 0];
-        const kind = (t.className.match(/price-tag-(\\w+)/) || [])[1] || '?';
-        return [kind, parseInt(t.textContent.replace(/\\D/g, '')) || 0]; }""", selector)
 
 
 def dice_close_info_popup(page):
@@ -5441,445 +4985,14 @@ def dice_close_info_popup(page):
         const txt = (p.querySelector('#popupMessage') || p).textContent.trim(); btns[0].click(); return txt || 'ok'; }""")
 
 
-def dice_body(spy, op, start, timeout=12):
-    body = spy.wait(op, start, timeout=timeout)
-    if not body:
-        return None
-    try:
-        return next(iter(body["data"]["dice"].values()))
-    except (KeyError, TypeError, StopIteration, AttributeError):
-        return None
+from renginiai.kauliukai import (  # noqa: E402,F401
+    DICE_DAILY_EMERALDS, DICE_ROLL_MAX_PRICE, DICE_FREE_GAME_SEC, DICE_N, DICE_SEL_START, DICE_SEL_ROLL,
+    DICE_SEL_DIE, DICE_SEL_COMBO, DICE_SEL_ZONE, DICE_SEL_REWARD, _dice_outcomes, DICE_OUTCOMES, dice_contains,
+    dice_keep_candidates, dice_solver, dice_open_combos, dice_spent_today, dice_add_spent, dice_daily_limit,
+    dice_button_price, dice_body, dice_task, _dice, _dice_start, dice_diamond_alarm, dice_read_dom, _dice_play,
+    _dice_claim, dice_next_wait,
+)
 
-
-def dice_task(page, path, left_sec=None):
-    """Kauliukai: nemokamas žaidimas kas 40 min., iki 3 ridenimų už smaragdus, kombinacija atsiimama."""
-    if dice_daily_limit() == 0:
-        return 6 * 3600
-    spy = FmSpy(page, ops=("Dice",))
-    try:
-        return _dice(page, path, spy)
-    finally:
-        spy.close()
-
-
-def _dice(page, path, spy):
-    start = len(spy.items)
-    open_page(page, path, quiet=True)
-    info = dice_body(spy, "DiceEventData", start, timeout=15)
-    if not info:
-        log.info("Kauliukai: puslapio duomenų negauta – bandysiu po 30 min.")
-        want_html()
-        return 30 * 60
-    trc = info.get("total_rewards_count") or {}
-    if trc.get("total") and (trc.get("owned") or 0) >= trc["total"]:
-        log.info("Kauliukai: visi daiktai surinkti.")
-        return 12 * 3600
-    credits0 = fm_credits(page)
-    sg = info.get("start_game_info") or {}
-    rd = info.get("roll_dice_info") or {}
-    zi = info.get("zone_info") or {}
-    active_id = (zi.get("active_item_info") or {}).get("id")
-    in_game = bool(info.get("is_event_started")) and int(rd.get("free_tries") or 0) > 0 and active_id
-    if in_game:
-        reward = next((r for r in (zi.get("rewards") or {}).get("regular") or [] if r["id"] == active_id), None)
-        if not reward or not dice_open_combos(reward):
-            in_game = False
-    if not in_game:
-        free_in = int(sg.get("free_game_timeleft") or 0)
-        if free_in > 0:
-            log.info("Kauliukai: nemokamas žaidimas po %s.", fmt_duration(free_in))
-            return free_in + COOLDOWN_BUFFER_SEC
-        if not reserve_allows(3 * DICE_ROLL_MAX_PRICE, "Kauliukai", page):
-            return 3 * 3600
-        if dice_spent_today() + 3 * DICE_ROLL_MAX_PRICE > dice_daily_limit():
-            log.info("Kauliukai: šiandien išleista %d/%d smaragd. – naujas žaidimas nepradedamas.",
-                     dice_spent_today(), dice_daily_limit())
-            return 3 * 3600
-        zones = [z for z in info.get("zones_info") or [] if not z.get("is_locked") and not z.get("is_completed")]
-        if not zones:
-            log.info("Kauliukai: atrakintų nebaigtų zonų nėra.")
-            return 6 * 3600
-        zone = zones[0]
-        items = [r for r in (zone.get("rewards") or {}).get("regular") or [] if dice_open_combos(r)]
-        if not items:
-            log.info("Kauliukai: zonoje „%s“ nebėra ko laimėti.", zone.get("name"))
-            return 6 * 3600
-        chances = {r["id"]: dice_solver(dice_open_combos(r))[0]((), 3) for r in items}
-        reward = max(items, key=lambda r: (chances[r["id"]], len(dice_open_combos(r))))
-        new_id = _dice_start(page, spy, info, zone, reward, credits0)
-        if new_id is None:
-            return 30 * 60
-        if new_id is False:
-            return 12 * 3600
-        active_id, zi = new_id, None
-        count("dice_games", note=f"„{zone.get('name')}“: {reward.get('name')} "
-                                 f"({' / '.join('-'.join(map(str, c)) for c in dice_open_combos(reward))}, "
-                                 f"tikimybė {chances[reward['id']]:.0%})")
-    return _dice_play(page, spy, reward, credits0)
-
-
-def _dice_start(page, spy, info, zone, reward, credits0):
-    """Nemokamai pradeda žaidimą dėl pasirinkto daikto. Grąžina aktyvaus daikto id, None (nepavyko) arba False (stabdyti)."""
-    if not page.query_selector(DICE_SEL_REWARD):
-        back = page.query_selector(".event-header-back-button")
-        if back:
-            press(back)
-            nap(2)
-            # baigtas (nebeturintis ridenimų) žaidimas klausia „Ar tikrai nori išeiti iš šio žaidimo?“ – Ok
-            left = page.evaluate("""() => { const p = document.querySelector('#popup.react-popup');
-                if (!p || !p.getClientRects().length || p.querySelector('[class*="price-tag"]')) return '';
-                const msg = ((p.querySelector('#popupMessage') || {}).textContent || '').trim();
-                if (!/i.eiti i. .io .aidimo/i.test(msg)) return '';
-                const ok = [...p.querySelectorAll('#confirm-buttons-container button')]
-                    .find(b => /^ok$/i.test(b.textContent.trim()));
-                if (!ok) return ''; ok.click(); return msg; }""")
-            if left:
-                nap(2)
-    if not wait_for(page, DICE_SEL_REWARD, timeout=10):
-        log.info("Kauliukai: daiktų sąrašo nerasta.")
-        want_html()
-        return None
-    zone_ids = [z["id"] for z in info.get("zones_info") or []]
-    zones_el = page.query_selector_all(DICE_SEL_ZONE)
-    zidx = zone_ids.index(zone["id"]) if zone["id"] in zone_ids else -1
-    if 0 <= zidx < len(zones_el) and "current" not in (zones_el[zidx].get_attribute("class") or ""):
-        press(zones_el[zidx])
-        nap(2)
-    ids = [r["id"] for r in (zone.get("rewards") or {}).get("regular") or []]
-    els = page.query_selector_all(DICE_SEL_REWARD)
-    if reward["id"] not in ids or len(els) != len(ids):
-        log.info("Kauliukai: daiktų sąrašas nesutampa su žaidimo duomenimis (%d/%d).", len(els), len(ids))
-        want_html()
-        return None
-    press(els[ids.index(reward["id"])])
-    nap(1.5)
-    dice_close_info_popup(page)
-    nap(0.5)
-    enter = next((b for b in visible_elements(page, ".dice-zone-wrapper button, .zone-rewards-wrapper button")
-                  if (b.text_content() or "").strip().upper() == "ĮEITI"), None)
-    if not enter:
-        log.info("Kauliukai: mygtuko „Įeiti“ nerasta.")
-        want_html()
-        return None
-    press(enter)
-    if not wait_for(page, DICE_SEL_START, timeout=10):
-        log.info("Kauliukai: žaidimo ekranas neatsidarė.")
-        want_html()
-        return None
-    nap(1)
-    kind, amount = dice_button_price(page, DICE_SEL_START)
-    if kind is not None:
-        log.info("Kauliukai: „Pradėti žaidimą“ kainuoja (%s %s) – nespaudžiama, laukiama nemokamo.", amount, kind)
-        return None
-    start = len(spy.items)
-    press(page.query_selector(DICE_SEL_START))
-    d = dice_body(spy, "EventDiceStartGame", start)
-    if not d:
-        txt = dice_close_info_popup(page)
-        log.info("Kauliukai: žaidimas neprasidėjo%s.", f" ({txt})" if txt else "")
-        return None
-    credits = (d.get("lady_stats") or {}).get("credits")
-    if credits0 is not None and credits is not None and credits < credits0:
-        return dice_diamond_alarm(credits0, credits)
-    if d.get("status") != 1:
-        log.info("Kauliukai: žaidimas neprasidėjo (%s).", d.get("message"))
-        dice_close_info_popup(page)
-        return None
-    got = ((d.get("zone_info") or {}).get("active_item_info") or {}).get("id")
-    if got != reward["id"]:
-        log.warning("Kauliukai: žaidžiama dėl kito daikto (%s), nei pasirinkta (%s).", got, reward["id"])
-    return got or reward["id"]
-
-
-def dice_diamond_alarm(before, after):
-    log.warning("Kauliukai: DEIMANTŲ SUMAŽĖJO (%s → %s) – užduotis sustabdoma!", before, after)
-    notify_problem(MSG_TASK_FAILING, task="kauliukai (deimantai)", n=1)
-    state["dice_daily_emeralds"] = 0
-    save_state()
-    return False
-
-
-def dice_read_dom(page):
-    """Kauliukų vertės ir užšaldymas iš puslapio (atsarginis variantas, kai serverio atsakymo nėra)."""
-    return page.evaluate("""sel => [...document.querySelectorAll(sel)].map(d => {
-        const s = d.querySelector('[class*="throwable-dice-"]');
-        return {value: s ? +(s.className.match(/throwable-dice-(\\d)/) || [])[1] || 0 : 0,
-                freezed: /freez|frozen/.test(d.className)}; })""", DICE_SEL_DIE)
-
-
-def _dice_play(page, spy, reward, credits0):
-    combos = dice_open_combos(reward)
-    if not combos:
-        return 5 * 60
-    _, best_keep = dice_solver(combos)
-    name = reward.get("name") or "daiktas"
-    wait_for(page, DICE_SEL_ROLL, timeout=10)
-    dice, rolls_done = None, 0
-    while True:
-        kind, price = dice_button_price(page, DICE_SEL_ROLL)
-        if kind != "emeralds" or not 0 < price <= DICE_ROLL_MAX_PRICE:
-            if kind == "credits":
-                log.info("Kauliukai: ridenimai už smaragdus baigėsi (toliau – deimantai, nespaudžiama).")
-            elif kind != "emeralds":
-                log.info("Kauliukai: ridenimo kaina neatpažinta (%s %s) – nespaudžiama.", price, kind)
-            break
-        if dice_spent_today() + price > dice_daily_limit():
-            log.info("Kauliukai: šiandien išleista %d/%d smaragd. – daugiau neridenama.", dice_spent_today(), dice_daily_limit())
-            break
-        if not reserve_allows(price, "Kauliukai", page):
-            break
-        start = len(spy.items)
-        press(page.query_selector(DICE_SEL_ROLL))
-        d = dice_body(spy, "EventDiceRoll", start)
-        if not d:
-            log.warning("Kauliukai: atsakymo į ridenimą negauta – stabdoma.")
-            break
-        credits = (d.get("lady_stats") or {}).get("credits")
-        if credits0 is not None and credits is not None and credits < credits0:
-            dice_diamond_alarm(credits0, credits)
-            return 12 * 3600
-        if d.get("status") != 1:
-            log.info("Kauliukai: ridenimas nepriimtas (%s).", d.get("message"))
-            dice_close_info_popup(page)
-            break
-        dice_add_spent(price)
-        rolls_done += 1
-        info = d.get("dice_info") or []
-        dice = [int(x.get("value") or 0) for x in info]
-        frozen = [bool(x.get("freezed")) for x in info]
-        rd = d.get("roll_dice_info") or {}
-        tries = int(rd.get("free_tries") or 0)
-        cur = d.get("current_combinations") or []
-        claimable = [c for c in cur if c.get("claimable") and not c.get("claimed")]
-        log.info("Kauliukai: %s ridenimas → %s%s", ["1-as", "2-as", "3-ias"][min(rolls_done, 3) - 1],
-                 " ".join(map(str, dice)), " – KOMBINACIJA!" if claimable else "")
-        nap(2.5)  # kauliukų animacija
-        if claimable:
-            return _dice_claim(page, spy, claimable[0], cur, name, credits0)
-        if tries <= 0 or (rd.get("price") or {}).get("credits"):
-            break
-        keep, p = best_keep(tuple(dice), tries)
-        want = Counter(keep)
-        target = [False] * len(dice)
-        for i in sorted(range(len(dice)), key=lambda i: not frozen[i]):  # pirmiausia jau užšaldyti
-            if want[dice[i]] > 0:
-                want[dice[i]] -= 1
-                target[i] = True
-        els = page.query_selector_all(DICE_SEL_DIE)
-        if len(els) != len(dice):
-            log.info("Kauliukų puslapyje %d, o žaidimo duomenyse %d – užšaldymas praleidžiamas.", len(els), len(dice))
-        else:
-            for i in range(len(dice)):
-                if frozen[i] != target[i]:
-                    start = len(spy.items)
-                    press(els[i])
-                    f = dice_body(spy, "EventDiceFreeze", start, timeout=8)
-                    if not f or f.get("status") != 1:
-                        log.info("Kauliukai: užšaldyti %d-o kauliuko nepavyko (%s).", i + 1, (f or {}).get("message"))
-                        dice_close_info_popup(page)
-                        break
-                    frozen[i] = target[i]
-                    nap(0.4)
-        log.info("Kauliukai: užšaldyta %s – tikimybė laimėti %.0f%% (liko ridenimų: %d).",
-                 " ".join(map(str, keep)) or "nieko", p * 100, tries)
-        random_delay()
-    log.info("Kauliukai: šį kartą kombinacijos nesurinkta (%s, ridenimų %d) | šiandien %d/%d smaragd.",
-             name, rolls_done, dice_spent_today(), dice_daily_limit())
-    count("dice_lost", quiet=True)
-    return dice_next_wait(page)
-
-
-def _dice_claim(page, spy, combo, cur, name, credits0):
-    idx = [c.get("index") for c in cur].index(combo.get("index"))
-    rows = page.query_selector_all(DICE_SEL_COMBO)
-    btn = rows[idx].query_selector("button") if idx < len(rows) else None
-    if not btn:
-        log.info("Kauliukai: mygtuko „Atsiimti“ nerasta.")
-        want_html()
-        return 10 * 60
-    start = len(spy.items)
-    press(btn)
-    d = dice_body(spy, "EventDiceClaimCombination", start)
-    if not d or d.get("status") != 1:
-        log.info("Kauliukai: kombinacijos atsiimti nepavyko (%s).", (d or {}).get("message"))
-        dice_close_info_popup(page)
-        return 10 * 60
-    credits = (d.get("lady_stats") or {}).get("credits")
-    if credits0 is not None and credits is not None and credits < credits0:
-        dice_diamond_alarm(credits0, credits)
-        return 12 * 3600
-    combo_txt = "-".join(str(x.get("value")) for x in combo.get("dice") or [])
-    count("dice_combos", note=f"{name}: {combo_txt}")
-    if d.get("is_zone_completed"):
-        count("dice_zones", note=(d.get("zone_info") or {}).get("name") or "")
-    nap(2)
-    for _ in range(3):  # „gavai daiktą“ ir pan. langeliai
-        if not dice_close_info_popup(page):
-            break
-        nap(1)
-    log.info("Kauliukai: atsiimta kombinacija %s (%s) | šiandien %d/%d smaragd.", combo_txt, name,
-             dice_spent_today(), dice_daily_limit())
-    sg = d.get("start_game_info") or {}
-    if sg.get("free_game_timeleft"):
-        return int(sg["free_game_timeleft"]) + COOLDOWN_BUFFER_SEC
-    return dice_next_wait(page)
-
-
-def dice_next_wait(page):
-    try:
-        left = page.evaluate("""() => { const b = document.querySelector('.new-game-btn-and-timer .timer b');
-            if (!b) return null; const p = b.textContent.trim().split(':').map(Number);
-            return p.some(isNaN) ? null : p.reduce((a, x) => a * 60 + x, 0); }""")
-    except PlaywrightError:
-        left = None
-    return (int(left) if left else DICE_FREE_GAME_SEC) + COOLDOWN_BUFFER_SEC
-
-
-# ----------------------------------------------------------------------------
-# Langeliai (renginys „blocks“, pvz. „SPA oazė“): lygiai su 10×10 spalvotų langelių lenta. Paspaudus ≥2 gretimų
-# tos pačios spalvos langelių grupę (pirmas paspaudimas pažymi, antras – patvirtina) jie surenkami, viršutiniai
-# nukrenta, iš viršaus atsiranda nauji (atsitiktiniai). Kiekvienam lygio daiktui reikia surinkti tam tikrų spalvų
-# kiekius. Ėjimų – apie 17 per žaidimą; žaidimas kainuoja 1 gyvybę (daugiausiai 3, +1 kas 2 val.).
-# KAINOS: papildomi ėjimai, plaktukai ir spalvų bombos – tik DEIMANTAI (niekada neperkama); gyvybės ir bombos –
-# smaragdai (robotas jų neperka – žaidžia tik nemokamomis gyvybėmis). Turimi priedai
-# (plaktukas, bomba, spalvų bomba) panaudojami patys, kai jie naudingi.
-# Ėjimas renkamas žiūrint 2 ėjimus į priekį: kiek surinks dar reikalingų spalvų langelių (naujų langelių spalvos
-# nežinomos, todėl jie skaičiuojami kaip tušti).
-# ----------------------------------------------------------------------------
-BLOCKS_SQ_SEL = ".blocks-zone-grid .inside .square"
-BLOCKS_MAX_STEPS = 60            # saugiklis vienam žaidimui
-
-
-def blocks_need(zone_info):
-    """Kiek kiekvienos spalvos dar reikia (sumuojant visus dar negautus daiktus)."""
-    need = Counter()
-    for rw in (zone_info.get("rewards") or {}).get("regular") or []:
-        if (rw.get("owned_amount") or 0) >= (rw.get("total_amount") or 1):
-            continue
-        for c in rw.get("color_blocks_info") or []:
-            left = (c.get("needed") or 0) - (c.get("owned") or 0)
-            if c.get("color") and left > 0:
-                need[c["color"]] += left
-    return need
-
-
-def blocks_groups(grid):
-    n, m = len(grid), len(grid[0]) if grid else 0
-    seen, groups = set(), []
-    for r in range(n):
-        for c in range(m):
-            if (r, c) in seen or not grid[r][c]:
-                continue
-            col, stack, cells = grid[r][c], [(r, c)], []
-            seen.add((r, c))
-            while stack:
-                y, x = stack.pop()
-                cells.append((y, x))
-                for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                    yy, xx = y + dy, x + dx
-                    if 0 <= yy < n and 0 <= xx < m and (yy, xx) not in seen and grid[yy][xx] == col:
-                        seen.add((yy, xx))
-                        stack.append((yy, xx))
-            if len(cells) >= 2:
-                groups.append((col, cells))
-    return groups
-
-
-def blocks_remove(grid, cells):
-    """Pašalina langelius ir nuleidžia viršutinius; nauji (nežinomi) – None."""
-    g = [row[:] for row in grid]
-    for y, x in cells:
-        g[y][x] = None
-    n = len(g)
-    for x in range(len(g[0])):
-        col = [g[y][x] for y in range(n) if g[y][x] is not None]
-        col = [None] * (n - len(col)) + col
-        for y in range(n):
-            g[y][x] = col[y]
-    return g
-
-
-def blocks_gain(color, size, need):
-    return min(size, need.get(color, 0))
-
-
-def blocks_best_move(grid, need):
-    """Grąžina (eilutė, stulpelis, spalva, dydis) geriausiam ėjimui arba None."""
-    best, best_score = None, -1.0
-    for col, cells in blocks_groups(grid):
-        g1 = blocks_gain(col, len(cells), need)
-        need2 = Counter(need)
-        need2[col] = max(0, need2[col] - len(cells))
-        grid2 = blocks_remove(grid, cells)
-        follow = max((blocks_gain(c2, len(cl2), need2) for c2, cl2 in blocks_groups(grid2)), default=0)
-        score = g1 + 0.8 * follow + 0.01 * len(cells)  # lygiu atveju – didesnė grupė (daugiau maišo lentą)
-        if score > best_score:
-            best_score = score
-            best = (cells[0][0], cells[0][1], col, len(cells))
-    return best
-
-
-def blocks_booster_target(grid, kind, need):
-    """Geriausias langelis priedui: (eilutė, stulpelis, nauda). Bomba – 3×3, spalvų bomba – visa spalva, plaktukas – 1."""
-    n, m = len(grid), len(grid[0]) if grid else 0
-    best = None
-    if kind == "color_bomb":
-        cnt = Counter(c for row in grid for c in row if c)
-        for col, k in cnt.items():
-            gain = min(k, need.get(col, 0))
-            if gain and (not best or gain > best[2]):
-                r, c = next((y, x) for y in range(n) for x in range(m) if grid[y][x] == col)
-                best = (r, c, gain)
-        return best
-    for r in range(n):
-        for c in range(m):
-            cells = [(y, x) for y in range(r - 1, r + 2) for x in range(c - 1, c + 2)
-                     if 0 <= y < n and 0 <= x < m] if kind == "bomb" else [(r, c)]
-            cnt = Counter(grid[y][x] for y, x in cells if grid[y][x])
-            gain = sum(min(k, need.get(col, 0)) for col, k in cnt.items())
-            if gain and (not best or gain > best[2]):
-                best = (r, c, gain)
-    return best
-
-
-BLOCKS_NO_RESPONSE = "no-response"
-
-
-def blocks_dom_grid(page, n, m):
-    """Lentos spalvos taip, kaip jas rodo puslapis (eilutėmis). Laukiama, kol kritimo animacija nurims
-    (du skaitymai iš eilės sutampa). None – jei langelių skaičius nesutampa."""
-    prev = None
-    for _ in range(8):
-        try:
-            cls = page.evaluate("(s) => [...document.querySelectorAll(s)].map(e => e.className)", BLOCKS_SQ_SEL)
-        except PlaywrightError:
-            return None
-        if len(cls) != n * m:
-            return None
-        cols = [(c.replace("square", "", 1).split() or [None])[0] for c in cls]
-        cur = [cols[i * m:(i + 1) * m] for i in range(n)]
-        if cur == prev:
-            return cur
-        prev = cur
-        page.wait_for_timeout(400)
-    return prev
-
-
-def blocks_sync_dom(page, zi):
-    """Ėjimai planuojami pagal puslapyje matomą lentą: jei ji nesutampa su serverio duomenimis, paspaudus
-    „vieną“ langelį žaidimas užklausos nesiunčia ir atsakymo nebūna."""
-    grid = zi.get("map") or []
-    if not grid or not grid[0]:
-        return zi
-    dom = blocks_dom_grid(page, len(grid), len(grid[0]))
-    if not dom or dom == grid:
-        return zi
-    known = {v for row in grid for v in row if v}
-    if not all(v in known for row in dom for v in row):
-        return zi  # nežinomos klasės (pvz. specialūs langeliai) – paliekami serverio duomenys
-    diff = sum(a != b for ra, rb in zip(grid, dom) for a, b in zip(ra, rb))
-    log.info("Langeliai: lenta puslapyje skiriasi nuo duomenų (%d langel.) – naudojama puslapio.", diff)
-    return dict(zi, map=dom)
 
 
 def close_deal_popup(page):
@@ -5902,768 +5015,26 @@ def close_deal_popup(page):
     return bool(closed)
 
 
-_deals_closed = set()
-
-
-def blocks_close_buy_popup(page):
-    """Uždaro „Gauti daugiau ėjimų“ ir kitus pirkimo langus – TIK kryželiu (mygtuko „Pirkti“ niekada)."""
-    return page.evaluate("""() => { const p = document.querySelector('#popup.react-popup');
-        if (!p || !p.getClientRects().length || !p.querySelector('.buy-popup-option, [class*="buy-moves"], [class*="price"]')) return false;
-        const x = p.querySelector('#inform-popup-close-btn:not(.hidden), #confirm-popup-close-btn:not(.hidden)');
-        if (!x) return false; x.click(); return true; }""")
-
-
-BLOCKS_DAILY_EMERALDS = 150      # langeliai: smaragdų per parą gyvybėms pirkti („langeliai <N>“; 0 – tik nemokamos)
-BLOCKS_LIFE_SEC = 2 * 3600       # nemokama gyvybė – kas tiek
-BLOCKS_MAX_EM_PER_ITEM = 30      # pirkti, tik jei papildomas tikėtinas daiktas kainuoja ne daugiau smaragdų
-
-
-def blocks_spent_today():
-    st = state.get("blocks_spent")
-    return st["em"] if isinstance(st, dict) and st.get("day") == game_day() else 0
-
-
-def blocks_daily_limit():
-    v = state.get("blocks_daily_emeralds", BLOCKS_DAILY_EMERALDS)
-    return v if isinstance(v, int) and v >= 0 else BLOCKS_DAILY_EMERALDS
-
-
-def blocks_item_need(rw):
-    need = Counter()
-    for c in rw.get("color_blocks_info") or []:
-        left = (c.get("needed") or 0) - (c.get("owned") or 0)
-        if c.get("color") and left > 0:
-            need[c["color"]] += left
-    return need
-
-
-def blocks_focus_need(zone_info):
-    """Žaidimui pasibaigus nebaigtų daiktų progresas dingsta, todėl ėjimai skiriami vienam – arčiausiai pabaigos – daiktui."""
-    best = None
-    for rw in (zone_info.get("rewards") or {}).get("regular") or []:
-        if (rw.get("owned_amount") or 0) >= (rw.get("total_amount") or 1):
-            continue
-        need = blocks_item_need(rw)
-        if need and (best is None or sum(need.values()) < sum(best.values())):
-            best = need
-    return best or Counter()
-
-
-def blocks_items_left(info):
-    """Visų dar negautų daiktų reikalavimai (pilni – progresas tarp žaidimų nesaugomas), lygių eilės tvarka."""
-    reqs = []
-    for z in info.get("zones_info") or []:
-        if z.get("is_completed"):
-            continue
-        zone = []
-        for rw in (z.get("rewards") or {}).get("regular") or []:
-            if (rw.get("owned_amount") or 0) >= (rw.get("total_amount") or 1):
-                continue
-            zone.append(sum((c.get("needed") or 0) for c in rw.get("color_blocks_info") or []))
-        reqs += sorted(r for r in zone if r > 0)
-    return reqs
-
-
-def blocks_item_chance(req, clicks):
-    """Tikimybė vieną daiktą surinkti per vieną žaidimą (pagal boto strategijos simuliaciją: per 20 ėjimų – vid. ~33
-    reikalingi langeliai; daugiau ėjimų duoda šiek tiek mažiau langelių per ėjimą)."""
-    k = max(1, clicks) / 20
-    mu, sd = 33.5 * k ** 0.8, 6.0 * k ** 0.5
-    return 0.5 * (1 + math.erf((mu - req) / (sd * math.sqrt(2))))
-
-
-def blocks_simulate(reqs, games, clicks, runs=2000):
-    """Grąžina (tikimybė surinkti viską, tikėtinas laimėtų daiktų skaičius) per `games` žaidimų."""
-    if not reqs:
-        return 1.0, 0.0
-    ps = [blocks_item_chance(r, clicks) for r in reqs]
-    rng = random.Random(574)  # tie patys atsitiktiniai skaičiai – palyginimai su/be pirkinio neiškraipomi
-    done_all = total = 0
-    for _ in range(runs):
-        i = 0
-        for _g in range(games):
-            if i >= len(ps):
-                break
-            if rng.random() < ps[i]:
-                i += 1
-        total += i
-        done_all += i >= len(ps)
-    return done_all / runs, total / runs
-
-
-def blocks_buy_plan(info):
-    """Grąžina (pakas arba None, paaiškinimas) – ar verta pirkti gyvybių ir kurį paketą."""
-    reqs = blocks_items_left(info)
-    lives = info.get("enter_zone_info") or {}
-    left = int(info.get("timeleft") or 0)
-    nxt = int(lives.get("timeleft_until_next_free_life") or BLOCKS_LIFE_SEC)
-    free = int(lives.get("lives_amount") or 0) + (1 + max(0, left - nxt) // BLOCKS_LIFE_SEC if left > nxt else 0)
-    clicks = int(state.get("blocks_clicks") or 20)
-    p_free, e_free = blocks_simulate(reqs, free, clicks)
-    cur = f"{blocks_item_chance(reqs[0], clicks):.0%}" if reqs else "–"
-    text = (f"liko {len(reqs)} daikt., nemokamų žaidimų iki pabaigos ~{free}; kito daikto tikimybė per žaidimą {cur}; "
-            f"tikėtina laimėti dar ~{e_free:.1f} – tikimybė renginį baigti {p_free:.0%}")
-    best = None
-    for pk in sorted(lives.get("life_packs") or [], key=lambda x: x.get("amount") or 0):
-        price = pk.get("price") or {}
-        em = price.get("emeralds")
-        if not em or price.get("credits") or price.get("dollars"):
-            continue
-        p, e = blocks_simulate(reqs, free + (pk.get("amount") or 0), clicks)
-        gain = e - e_free
-        if gain <= 0.05:
-            continue
-        per_item = em / gain
-        if per_item <= BLOCKS_MAX_EM_PER_ITEM and (not best or per_item < best[3]):
-            best = (pk, p, e, per_item)
-    if not best:
-        return None, text + " – pirkti neverta (papildomos gyvybės prizų beveik nepridėtų)"
-    pk, p, e, per_item = best
-    return pk, text + (f"; su +{pk['amount']} gyvyb. – ~{e:.1f} daikt., baigti {p:.0%} "
-                       f"(kaina {pk['price']['emeralds']} smaragd., ~{per_item:.0f} už papildomą daiktą)")
-
-
-def _blocks_buy_lives(page, spy, pack, credits0):
-    """Nuperka gyvybių paketą už smaragdus. Grąžina True, jei gyvybių padaugėjo."""
-    em = pack["price"]["emeralds"]
-    if blocks_spent_today() + em > blocks_daily_limit():
-        log.info("Langeliai: šiandien gyvybėms išleista %d/%d smaragd. – neperkama.", blocks_spent_today(), blocks_daily_limit())
-        return False
-    if not reserve_allows(em, "Langeliai", page):
-        return False
-    btn = page.query_selector(".buy-lives-button")
-    if not btn:
-        return False
-    press(btn)
-    if not wait_for(page, ".blocks-event-buy-lives-popup li.single-option", timeout=8):
-        log.info("Langeliai: gyvybių pirkimo langas neatsidarė.")
-        return False
-    nap(1)
-    opt = page.evaluate_handle("""(a) => [...document.querySelectorAll('.blocks-event-buy-lives-popup li.single-option')].find(li =>
-        parseInt((li.querySelector('.value-amount') || {}).textContent) === a.amount
-        && !li.querySelector('[class*="credits"], [class*="diamond"], [class*="dollars"]')
-        && parseInt(((li.querySelector('.option-button [class*="emeralds"]') || {}).textContent || '').replace(/\\D/g, '')) === a.em)
-        || null""", {"amount": pack["amount"], "em": em}).as_element()
-    buy = opt.query_selector(".option-button button") if opt else None
-    if not buy:
-        log.warning("Langeliai: gyvybių paketas lange atrodo kitaip nei duomenyse – nespaudžiama.")
-        blocks_close_buy_popup(page)
-        return False
-    emeralds0 = header_emeralds(page)
-    buy.click()
-    nap(2.5)
-    # jei klausia patvirtinimo – Ok tik jei lange nėra deimantų
-    page.evaluate("""() => { const p = document.querySelector('#popup.react-popup'); if (!p || !p.getClientRects().length) return;
-        if (p.querySelector('[class*="credits"], [class*="diamond"]')) return;
-        const ok = [...p.querySelectorAll('#confirm-buttons-container:not(.hidden) button')].find(b => /^ok$/i.test(b.textContent.trim()));
-        if (ok) ok.click(); }""")
-    nap(2)
-    blocks_close_buy_popup(page)
-    dice_close_info_popup(page)
-    credits = fm_credits(page)
-    if credits0 is not None and credits is not None and credits < credits0:
-        log.warning("Langeliai: DEIMANTŲ SUMAŽĖJO (%s → %s) – sustabdoma!", credits0, credits)
-        notify_problem(MSG_TASK_FAILING, task="langeliai (deimantai)", n=1)
-        state["blocks_daily_emeralds"] = 0
-        save_state()
-        return False
-    page.reload(wait_until="domcontentloaded")
-    nap(3)
-    spent = max(0, emeralds0 - header_emeralds(page))
-    if not spent:
-        log.info("Langeliai: gyvybių nupirkti nepavyko (smaragdų nesumažėjo).")
-        want_html()
-        return False
-    spent = min(spent, em)  # tarp jų galėjo pasikeisti ir kas kita
-    state["blocks_spent"] = {"day": game_day(), "em": blocks_spent_today() + spent}
-    save_state()
-    count("blocks_emeralds", spent, quiet=True)
-    count("blocks_lives_bought", pack["amount"], note=f"{spent} smaragd.")
-    return True
-
-
-def _blocks_no_lives(page, spy, path, info, credits0, why):
-    """Gyvybių nėra: įvertina, ar verta pirkti; jei nupirkta – grąžina naujus renginio duomenis, kitaip – laukimo sekundes."""
-    lives = info.get("enter_zone_info") or {}
-    wait = int(lives.get("timeleft_until_next_free_life") or 3600) + COOLDOWN_BUFFER_SEC
-    pack, text = blocks_buy_plan(info)
-    log.info("Langeliai: %s; %s.", why, text)
-    if not pack or not _blocks_buy_lives(page, spy, pack, credits0):
-        log.info("Langeliai: kita nemokama gyvybė po %s", fmt_duration(wait - COOLDOWN_BUFFER_SEC))
-        return wait
-    start = len(spy.items)
-    open_page(page, path, quiet=True)
-    new = _blocks_info(spy, start, "BlocksEventData")
-    if not new or int((new.get("enter_zone_info") or {}).get("lives_amount") or 0) <= 0:
-        return 10 * 60
-    return new
-
-
-def blocks_task(page, path, left_sec=None):
-    spy = FmSpy(page, ops=("Blocks", "EnterZone", "ClickBlock", "Live"))
-    try:
-        return _blocks(page, path, spy)
-    finally:
-        spy.close()
-
-
-def _blocks_info(spy, start, op, timeout=15):
-    body = spy.wait(op, start, timeout=timeout)
-    try:
-        return next(iter(body["data"]["blocks"].values()))
-    except (TypeError, KeyError, StopIteration, AttributeError):
-        return None
-
-
-def _blocks(page, path, spy):
-    start = len(spy.items)
-    open_page(page, path, quiet=True)
-    info = _blocks_info(spy, start, "BlocksEventData")
-    if not info:
-        log.info("Langeliai: puslapio duomenų negauta – bandysiu po 30 min.")
-        want_html()
-        return 30 * 60
-    if info.get("is_event_completed"):
-        log.info("Langeliai: renginys užbaigtas.")
-        return 12 * 3600
-    credits0 = fm_credits(page)
-    lives = info.get("enter_zone_info") or {}
-    zi = info.get("zone_info") if info.get("active_zone_id") else None
-    if zi and zi.get("map") and int(zi.get("available_clicks") or 0) <= 0:
-        # ankstesnis žaidimas be ėjimų: pirma bandoma užbaigti turimais priedais, paskui išeinama ir pradedamas naujas
-        if wait_for(page, BLOCKS_SQ_SEL, timeout=15):
-            blocks_close_buy_popup(page)
-            zi = _blocks_use_boosters(page, spy, zi, credits0)
-            if zi is False:
-                return 12 * 3600
-        if not blocks_need(zi):
-            return 5 * 60
-        if (lives.get("lives_amount") or 0) <= 0:
-            res = _blocks_no_lives(page, spy, path, info, credits0, "ėjimai baigėsi, gyvybių nėra")
-            if not isinstance(res, dict):
-                return res
-            info, lives = res, res.get("enter_zone_info") or {}
-            wait_for(page, BLOCKS_SQ_SEL, timeout=15)
-        if not _blocks_leave(page):
-            log.info("Langeliai: iš baigto žaidimo išeiti nepavyko.")
-            want_html()
-            return 30 * 60
-        zi = None
-    if not zi or not zi.get("map"):
-        if (lives.get("lives_amount") or 0) <= 0:
-            res = _blocks_no_lives(page, spy, path, info, credits0, "gyvybių nėra")
-            if not isinstance(res, dict):
-                return res
-            info, lives = res, res.get("enter_zone_info") or {}
-        if not wait_for(page, ".blocks-zones-map-item.active", timeout=10):
-            log.info("Langeliai: aktyvaus lygio nerasta (gal visi baigti).")
-            want_html()
-            return 6 * 3600
-        start = len(spy.items)
-        page.evaluate("""() => { const e = document.querySelector('.blocks-zones-map-item.active');
-            (e.querySelector('.zone-image') || e).click(); }""")
-        d = _blocks_info(spy, start, "EnterZone")
-        if not d or not (d.get("zone_info") or {}).get("map"):
-            log.info("Langeliai: į lygį įeiti nepavyko (%s).", (d or {}).get("message"))
-            want_html()
-            return 30 * 60
-        credits = (d.get("lady_stats") or {}).get("credits")
-        if credits0 is not None and credits is not None and credits < credits0:
-            log.warning("Langeliai: DEIMANTŲ SUMAŽĖJO (%s → %s) – sustabdoma!", credits0, credits)
-            notify_problem(MSG_TASK_FAILING, task="langeliai (deimantai)", n=1)
-            return 12 * 3600
-        zi = d["zone_info"]
-        if zi.get("available_clicks"):
-            state["blocks_clicks"] = int(zi["available_clicks"])
-        count("blocks_games", note=f"gyvybių liko {(d.get('enter_zone_info') or {}).get('lives_amount', '?')}")
-    if not wait_for(page, BLOCKS_SQ_SEL, timeout=15):
-        log.info("Langeliai: lenta neatsidarė.")
-        want_html()
-        return 30 * 60
-    nap(2)
-    close_deal_popup(page)
-    steps = retries = 0
-    while steps < BLOCKS_MAX_STEPS:
-        clicks = int(zi.get("available_clicks") or 0)
-        need = blocks_need(zi)
-        if clicks <= 0 or not need or not zi.get("map"):
-            break
-        zi = blocks_sync_dom(page, zi)
-        grid = zi.get("map") or []
-        mv = blocks_best_move(grid, blocks_focus_need(zi) or need)
-        if not mv:
-            log.info("Langeliai: lentoje nebėra ką paspausti.")
-            break
-        r, c, col, size = mv
-        d = _blocks_click(page, spy, zi, r, c)
-        if d is False:
-            return 12 * 3600
-        if d == BLOCKS_NO_RESPONSE and retries < 2:
-            retries += 1  # lenta galėjo persipiešti – perskaitoma iš naujo ir bandoma kitas ėjimas
-            nap(2)
-            continue
-        if d == BLOCKS_NO_RESPONSE:
-            log.warning("Langeliai: atsakymo negauta %d k. iš eilės – stabdoma.", retries + 1)
-            want_html()  # puslapis išsaugomas į „klaidos“ – kad būtų matyti, kas trukdo
-            break
-        if not d:
-            break
-        retries = 0
-        steps += 1
-        got = blocks_gain(col, size, need)
-        count("blocks_taps", quiet=True)
-        if got:
-            count("blocks_collected", got, quiet=True)
-        zi = _blocks_after(d, zi)
-    if zi and blocks_need(zi) and int(zi.get("available_clicks") or 0) <= 0:
-        nap(1.5)
-        blocks_close_buy_popup(page)  # „Gauti daugiau ėjimų“ (už deimantus) – tik uždaroma
-        zi = _blocks_use_boosters(page, spy, zi, credits0)
-        if zi is False:
-            return 12 * 3600
-    need = blocks_need(zi) if zi else {}
-    log.info("Langeliai: ėjimų %d, dar reikia: %s.", steps,
-             ", ".join(f"{k} {v}" for k, v in need.items()) or "nieko (lygis baigtas)")
-    for _ in range(3):
-        if not (blocks_close_buy_popup(page) or dice_close_info_popup(page)):
-            break
-        nap(1)
-    return 5 * 60  # po 5 min. – kitas žaidimas, jei liko gyvybių (kitaip palaukiama nemokamos)
-
-
-def _blocks_click(page, spy, zi, r, c, booster=None):
-    """Vienas ėjimas (arba priedas). Grąžina ClickBlock atsakymą, None (nepavyko), BLOCKS_NO_RESPONSE (žaidimas
-    neišsiuntė užklausos – dažniausiai paspaustas langelis neturi kaimyno ta pačia spalva) arba False (sumažėjo deimantų)."""
-    grid = zi.get("map") or []
-    n = len(grid[0]) if grid else 0
-    squares = page.query_selector_all(BLOCKS_SQ_SEL)
-    if not n or len(squares) != len(grid) * n:
-        log.info("Langeliai: lentos langelių %d, o duomenyse %d – stabdoma.", len(squares), len(grid) * n)
-        return None
-    close_deal_popup(page)  # pasiūlymo langas gali iššokti bet kada ir uždengti lentą
-    credits0 = fm_credits(page)
-    start = len(spy.items)
-    idx = r * n + c
-    d = None
-    for attempt in range(2):  # lenta po kritimo animacijos gali persipiešti – tada bandoma dar kartą
-        if booster:
-            btn = page.query_selector(f".blocks-booster.{booster}")
-            if not btn:
-                return None
-            mouse_click(btn)
-            page.wait_for_timeout(800)
-        mouse_click(page.query_selector_all(BLOCKS_SQ_SEL)[idx])  # pirmas paspaudimas pažymi (priedui – gali iškart suveikti)
-        d = _blocks_info(spy, start, "ClickBlock", timeout=2.5)
-        if d:
-            break
-        marked = page.evaluate("(a) => { const s = document.querySelectorAll(a.sel)[a.i];"
-                               " return !!s && s.className.replace('square', '').trim().split(/\\s+/).length > 1; }",
-                               {"sel": BLOCKS_SQ_SEL, "i": idx})
-        if marked or booster:
-            mouse_click(page.query_selector_all(BLOCKS_SQ_SEL)[idx])  # antras – patvirtina
-            d = _blocks_info(spy, start, "ClickBlock", timeout=10)
-            if d:
-                break
-        page.wait_for_timeout(1500)
-    if not d:
-        cls = page.evaluate("(a) => (document.querySelectorAll(a.sel)[a.i] || {}).className || ''",
-                            {"sel": BLOCKS_SQ_SEL, "i": idx})
-        # kas iš tikrųjų yra virš langelio (gal jį dengia koks langas) – kad būtų aišku, kodėl žaidimas neatsako
-        top = page.evaluate("""(a) => { const s = document.querySelectorAll(a.sel)[a.i]; if (!s) return 'langelio nėra';
-            const r = s.getBoundingClientRect(); if (!r.width) return 'langelis nematomas';
-            const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-            if (!e) return 'už ekrano ribų'; if (e === s || s.contains(e)) return '';
-            return (e.id ? '#' + e.id : '') + '.' + String(e.className || e.tagName).trim().split(/\\s+/).join('.'); }""",
-                            {"sel": BLOCKS_SQ_SEL, "i": idx})
-        log.warning("Langeliai: atsakymo negauta (langelis %d,%d „%s“, duomenyse „%s“%s%s).", r, c, cls.strip(),
-                    grid[r][c], f", priedas {booster}" if booster else "", f", ant viršaus: {top}" if top else "")
-        return BLOCKS_NO_RESPONSE
-    credits = (d.get("lady_stats") or {}).get("credits")
-    if credits0 is not None and credits is not None and credits < credits0:
-        log.warning("Langeliai: DEIMANTŲ SUMAŽĖJO (%s → %s) – sustabdoma!", credits0, credits)
-        notify_problem(MSG_TASK_FAILING, task="langeliai (deimantai)", n=1)
-        return False
-    if d.get("status") != 1 or not d.get("zone_info"):
-        log.info("Langeliai: ėjimas nepriimtas (%s).", d.get("message"))
-        blocks_close_buy_popup(page) or dice_close_info_popup(page)
-        return None
-    return d
-
-
-def _blocks_after(d, zi):
-    for rw in (d.get("rewards") or {}).get("regular") or []:
-        count("blocks_items", note=rw.get("name") or "daiktas")
-    if (d.get("rewards") or {}).get("final"):
-        count("blocks_levels", note="lygis baigtas")
-    nap(2.2)  # langelių kritimo animacija
-    new = d.get("zone_info") or zi
-    if "lady_boosters" not in new and zi.get("lady_boosters"):
-        new = dict(new, lady_boosters=zi["lady_boosters"])
-    return new
-
-
-def blocks_owned_boosters(page, zi):
-    owned = dict(zi.get("lady_boosters") or {})
-    if not owned:
-        try:
-            owned = page.evaluate("""() => { const o = {}; document.querySelectorAll('.blocks-booster').forEach(b => {
-                const k = (b.className.match(/blocks-booster (\\w+)/) || [])[1];
-                if (k) o[k] = parseInt((b.textContent || '').replace(/\\D/g, '')) || 0; }); return o; }""")
-        except PlaywrightError:
-            owned = {}
-    return {k: int(v or 0) for k, v in owned.items() if k in ("hammer", "bomb", "color_bomb")}
-
-
-def blocks_booster_cells(grid, kind, r, c):
-    n, m = len(grid), len(grid[0]) if grid else 0
-    if kind == "color_bomb":
-        return [(y, x) for y in range(n) for x in range(m) if grid[y][x] == grid[r][c]]
-    if kind == "bomb":
-        return [(y, x) for y in range(r - 1, r + 2) for x in range(c - 1, c + 2) if 0 <= y < n and 0 <= x < m]
-    return [(r, c)]
-
-
-def blocks_boosters_enough(grid, owned, need):
-    """Ar turimi priedai (be naujų, dar nežinomų langelių) surinktų viską, ko trūksta daiktui. Jei ne – priedai pasaugomi,
-    nes nebaigto daikto progresas žaidimui pasibaigus dingsta."""
-    need, g = Counter(need), [row[:] for row in grid]
-    for kind in ("color_bomb", "bomb", "hammer"):
-        for _ in range(owned.get(kind, 0)):
-            if not +need:
-                return True
-            t = blocks_booster_target(g, kind, +need)
-            if not t:
-                break
-            cells = blocks_booster_cells(g, kind, t[0], t[1])
-            for col, k in Counter(g[y][x] for y, x in cells if g[y][x]).items():
-                need[col] = max(0, need[col] - k)
-            g = blocks_remove(g, cells)
-    return not +need
-
-
-def _blocks_use_boosters(page, spy, zi, credits0):
-    """Kai ėjimų nebėra: turimi priedai (spalvų bomba, bomba, plaktukas) – ten, kur surinks daugiausiai reikalingų."""
-    owned = blocks_owned_boosters(page, zi)
-    focus = blocks_focus_need(zi)
-    if not focus:
-        return zi
-    if not blocks_boosters_enough(zi.get("map") or [], owned, focus):
-        log.info("Langeliai: priedų neužtektų baigti daiktą (trūksta %d) – jie pasaugomi.", sum(focus.values()))
-        return zi
-    for kind in ("color_bomb", "bomb", "hammer"):
-        while owned.get(kind, 0) > 0:
-            need = blocks_focus_need(zi)
-            if not need:
-                return zi
-            zi = blocks_sync_dom(page, zi)
-            target = blocks_booster_target(zi.get("map") or [], kind, need)
-            if not target:
-                break
-            r, c, gain = target
-            blocks_close_buy_popup(page)
-            nap(0.5)
-            d = _blocks_click(page, spy, zi, r, c, booster=kind)
-            if d is False:
-                return False
-            if not d or d == BLOCKS_NO_RESPONSE:
-                return zi
-            owned[kind] -= 1
-            count("blocks_boosters", note={"color_bomb": "spalvų bomba", "bomb": "bomba", "hammer": "plaktukas"}[kind]
-                                           + f" (+{gain})")
-            zi = _blocks_after(d, dict(zi, lady_boosters=owned))
-    return zi
-
-
-def _blocks_leave(page):
-    """Išeina iš baigto žaidimo į lygių žemėlapį (patvirtinant „Ar tikrai nori išeiti...“)."""
-    back = page.query_selector(".event-header-back-button")
-    if not back:
-        return False
-    blocks_close_buy_popup(page)
-    press(back)
-    nap(2)
-    page.evaluate("""() => { const p = document.querySelector('#popup.react-popup');
-        if (!p || !p.getClientRects().length || p.querySelector('[class*="price"]')) return;
-        const msg = ((p.querySelector('#popupMessage') || {}).textContent || '');
-        if (!/i.eiti/i.test(msg)) return;
-        const ok = [...p.querySelectorAll('#confirm-buttons-container button')].find(b => /^ok$/i.test(b.textContent.trim()));
-        if (ok) ok.click(); }""")
-    return bool(wait_for(page, ".blocks-zones-map-item.active", timeout=10))
-
-
-# ----------------------------------------------------------------------------
-# Lošimų automatas (renginys „slot“, pvz. „Ledo šokis“): sukimas kainuoja 3 smaragdus ir vieną gyvybę
-# (iki 5, atsistato kas ~25 min.). Sukimas duoda monetų; už monetas atidaromos dovanų dėžės (10/20/30 monetų)
-# su renginio daiktais. Sukama tik kol yra gyvybių ir kaina – vien smaragdai; deimantais robotas niekada nemoka.
-# Dėžės imamos pigiausios (daugiausia daiktų už monetas). Juokdariai (už smaragdus/deimantus) neperkami.
-# ----------------------------------------------------------------------------
-SLOT_DAILY_EMERALDS = 180        # lošimų automatas: smaragdų per parą sukimams („automatas <N>“; 0 – nesukti)
-SLOT_TRY_SEC = 25 * 60
-
-
-def slot_spent_today():
-    st = state.get("slot_spent")
-    return st["em"] if isinstance(st, dict) and st.get("day") == game_day() else 0
-
-
-def slot_add_spent(n):
-    state["slot_spent"] = {"day": game_day(), "em": slot_spent_today() + int(n)}
-    save_state()
-    count("slot_emeralds", n, quiet=True)
-
-
-def slot_daily_limit():
-    v = state.get("slot_daily_emeralds", SLOT_DAILY_EMERALDS)
-    return v if isinstance(v, int) and v >= 0 else SLOT_DAILY_EMERALDS
-
-
-def slot_body(spy, op, start, timeout=12):
-    body = spy.wait(op, start, timeout=timeout)
-    try:
-        return next(iter(body["data"]["slot"].values()))
-    except (KeyError, TypeError, StopIteration, AttributeError):
-        return None
-
-
-def slot_task(page, path, left_sec=None):
-    spy = FmSpy(page, ops=("Slot",))
-    try:
-        return _slot(page, path, spy)
-    finally:
-        spy.close()
-
-
-def _slot_diamonds_dropped(credits0, d):
-    credits = ((d or {}).get("lady_stats") or {}).get("credits")
-    if credits0 is not None and credits is not None and credits < credits0:
-        log.warning("Lošimų automatas: DEIMANTŲ SUMAŽĖJO (%s → %s) – sustabdoma!", credits0, credits)
-        notify_problem(MSG_TASK_FAILING, task="lošimų automatas (deimantai)", n=1)
-        return True
-    return False
-
-
-def _slot(page, path, spy):
-    start = len(spy.items)
-    open_page(page, path, quiet=True)
-    info = slot_body(spy, "SlotEventData", start, timeout=15)
-    if not info:
-        log.info("Lošimų automatas: puslapio duomenų negauta – bandysiu po 30 min.")
-        want_html()
-        return 30 * 60
-    if info.get("is_event_completed"):
-        log.info("Lošimų automatas: visi daiktai surinkti.")
-        return 12 * 3600
-    credits0 = fm_credits(page)
-    tries = info.get("tries_info") or {}
-    coins = int(tries.get("coins") or 0)
-    spins = won = 0
-    # 1) sukimai – kol yra gyvybių, kaina vien smaragdais, neviršytas paros limitas ir rezervas
-    while True:
-        price = tries.get("spin_price") or {}
-        em = int(price.get("emeralds") or 0)
-        if int(tries.get("emerald_tries_amount") or 0) <= 0 or price.get("credits") or price.get("dollars") or not em:
-            break
-        if slot_spent_today() + em > slot_daily_limit():
-            if spins == 0 and slot_daily_limit():
-                log.info("Lošimų automatas: šiandien jau išleista %d/%d smaragd.", slot_spent_today(), slot_daily_limit())
-            break
-        if not reserve_allows(em, "Lošimų automatas", page):
-            break
-        tag = page.evaluate("() => { const t = document.querySelector('.price-per-spin-wrapper .amount');"
-                            " return t ? [t.className, parseInt(t.textContent.replace(/\\D/g, '')) || 0] : null; }")
-        if not tag or "emerald" not in tag[0] or "credit" in tag[0] or tag[1] != em:
-            log.info("Lošimų automatas: sukimo kaina ne smaragdais (%s) – nesukama.", tag)
-            want_html()
-            break
-        btn = page.query_selector(".spin-btn")
-        if not btn:
-            log.info("Lošimų automatas: mygtuko „Spin“ nerasta.")
-            want_html()
-            break
-        start = len(spy.items)
-        btn.click()
-        d = slot_body(spy, "EventSlotSpinRolls", start, timeout=12)
-        if _slot_diamonds_dropped(credits0, d):
-            return 12 * 3600
-        if not d or d.get("status") != 1:
-            log.info("Lošimų automatas: sukimas nepavyko (%s).", (d or {}).get("message"))
-            break
-        spins += 1
-        slot_add_spent(em)
-        gain = sum(int((r.get("rewards") or {}).get("coins") or 0) for r in d.get("spin_result") or [])
-        won += gain
-        count("slot_spins", quiet=True)
-        if gain:
-            count("slot_coins", gain, quiet=True)
-        tries = d.get("tries_info") or {}
-        coins = int(tries.get("coins") or coins + gain)
-        nap(4.5)  # būgnų animacija
-    if spins:
-        log.info("Lošimų automatas: sukta %d k. (%d smaragd.), laimėta %d monetų – turima %d.", spins, spins * 3, won, coins)
-    # 2) dėžės už monetas – pigiausia nebaigta zona
-    got = _slot_buy_boxes(page, path, spy, info, coins, credits0)
-    if got is False:
-        return 12 * 3600
-    # 3) kitas kartas – kai gyvybės vėl pilnos (jos nekaupiamos virš maksimumo)
-    have = int(tries.get("emerald_tries_amount") or 0)
-    mx = int(tries.get("max_emerald_tries_amount") or 5)
-    nxt = int(tries.get("time_until_regenerate_emerald_try") or SLOT_TRY_SEC)
-    if have >= mx:
-        if slot_spent_today() + 3 > slot_daily_limit() or slot_daily_limit() == 0:
-            return 3 * 3600  # paros limitas išnaudotas – patikrinama vėliau
-        return 30 * 60
-    return nxt + max(0, mx - have - 1) * SLOT_TRY_SEC + COOLDOWN_BUFFER_SEC
-
-
-def _slot_buy_boxes(page, path, spy, info, coins, credits0):
-    """Atidaro dėžes, kol užtenka monetų. Grąžina laimėtų daiktų skaičių arba False (sumažėjo deimantų)."""
-    zones = list(enumerate(info.get("zones_info") or [], start=1))
-    got, names = 0, []
-    for _round in range(3):
-        cand = [(int(z.get("reward_coins_price") or 0), i, z) for i, z in zones
-                if not z.get("is_completed") and z.get("reward_coins_price")
-                and (z.get("total_rewards_count") or {}).get("owned", 0) < (z.get("total_rewards_count") or {}).get("total", 1)]
-        cand = [c for c in cand if c[0] <= coins]
-        if not cand:
-            break
-        price, idx, zone = min(cand, key=lambda c: c[0])
-        open_page(page, path, quiet=True)
-        if not wait_for(page, f".zone-wrapper.zone-{idx}", timeout=10):
-            want_html()
-            break
-        page.click(f".zone-wrapper.zone-{idx}")
-        if not wait_for(page, ".play-btn-wrapper .btn-price-tag", timeout=10):
-            log.info("Lošimų automatas: dėžės mygtuko nerasta.")
-            want_html()
-            break
-        nap(1)
-        completed = False
-        while coins >= price and not completed:
-            tag = page.evaluate("""() => { const b = document.querySelector('.play-btn-wrapper .btn-price-tag');
-                const m = document.querySelector('.multiplier-button');
-                return b ? [b.className, parseInt(b.textContent.replace(/\\D/g, '')) || 0, m ? m.textContent.trim() : ''] : null; }""")
-            if (not tag or " coins" not in f" {tag[0]} " or "credit" in tag[0] or "emerald" in tag[0]
-                    or tag[1] != price or tag[2].lower() not in ("x1", "")):
-                log.info("Lošimų automatas: dėžės kaina neatitinka (%s) – neatidaroma.", tag)
-                want_html()
-                return got
-            start = len(spy.items)
-            page.click(".play-btn-wrapper .btn-price-tag.coins")
-            d = slot_body(spy, "EventSlotBuyReward", start, timeout=12)
-            if _slot_diamonds_dropped(credits0, d):
-                return False
-            if not d or d.get("status") != 1:
-                log.info("Lošimų automatas: dėžė neatsidarė (%s).", (d or {}).get("message"))
-                return got
-            coins -= price
-            rw = d.get("rewards") or {}
-            for x in (rw.get("regular") or []) + (rw.get("final") or []):
-                names.append(x.get("name") or x.get("type_name") or "daiktas")
-                count("slot_items", note=f"{x.get('name') or 'daiktas'} ({zone.get('name')})", quiet=True)
-            if rw.get("final") or rw.get("event_final"):
-                count("slot_zones", note=zone.get("name") or "zona")
-            got += 1
-            completed = bool(d.get("is_zone_completed"))
-            if d.get("is_event_completed"):
-                completed = True
-            if completed:
-                zone["is_completed"] = True
-            nap(2.5)
-            for _ in range(3):
-                if not dice_close_info_popup(page):
-                    break
-                nap(1)
-    if got:
-        log.info("Lošimų automatas: atidaryta dėžių %d – %s; monetų liko %d.", got, ", ".join(names), coins)
-    return got
-
-
-# ----------------------------------------------------------------------------
-# Kalendorius (renginys „calendar“, pvz. „Kalėdinių eglučių ūkis“): 25 dienų, kasdien atsidaro vienas langelis
-# su prizu. Atidaroma tik tai, ką žaidimas leidžia nemokamai (kaina be deimantų ir be smaragdų). Kai kurioms
-# dienoms rodomas žaidimo vaizdo įrašas – paspaudus „Atsiimti“ palaukiama, kol diena atsidarys.
-# Kalendorius neturi atskiro puslapio – atsidaro langu iš viršutinės renginių juostos.
-# ----------------------------------------------------------------------------
-CAL_DAY_SEL = ".days-grid .award-calendar-day"
-
-
-def calendar_task(page, event_id):
-    spy = FmSpy(page, ops=("AwardCalendar",))
-    try:
-        return _calendar(page, event_id, spy)
-    finally:
-        spy.close()
-        try:
-            page.keyboard.press("Escape")
-        except PlaywrightError:
-            pass
-
-
-def _calendar(page, event_id, spy):
-    open_page(page, "/welcome.php", quiet=True)
-    start = len(spy.items)
-    if not page.evaluate("id => { const a = document.querySelector('#event-' + id + '-notification');"
-                         " if (!a) return false; a.click(); return true; }", str(event_id)):
-        log.info("Kalendorius: renginio mygtuko nerasta.")
-        return 3600
-    body = spy.wait("GetAwardCalendarData", start, timeout=15)
-    try:
-        info = body["data"]["awardcalendar"]["EventInfo"]
-        days = info["zone_info"]["days"]
-    except (TypeError, KeyError):
-        log.info("Kalendorius: duomenų negauta – bandysiu po valandos.")
-        want_html()
-        return 3600
-    wait_for(page, CAL_DAY_SEL, timeout=10)
-    credits0 = fm_credits(page)
-    title = info.get("title") or "Kalendorius"
-    opened = []
-    for d in days:
-        if d.get("open") or not d.get("can_be_open"):
-            continue
-        price = d.get("price") or {}
-        if price.get("credits") or price.get("emeralds") or price.get("dollars"):
-            log.info("Kalendorius: %d diena kainuoja (%s) – neatidaroma.", d["id"],
-                     ", ".join(f"{v} {k}" for k, v in price.items() if v and k != "__typename"))
-            continue
-        video = (d.get("ads_required") or 0) > (d.get("ads_watched") or 0)  # žaidimo vaizdo įrašas – palaukiama, kol baigsis
-        tile = page.evaluate_handle("""(a) => [...document.querySelectorAll(a.sel)].find(t =>
-            ((t.querySelector('.day-number') || {}).textContent || '').trim() === String(a.day)) || null""",
-                                    {"sel": CAL_DAY_SEL, "day": d["id"]}).as_element()
-        btn = tile.query_selector(".claim-button") if tile else None
-        if not btn or tile.query_selector('[class*="price"], [class*="credit"], [class*="diamond"]'):
-            log.info("Kalendorius: %d dienos mygtukas „Atsiimti“ nerastas arba su kaina – neatidaroma.", d["id"])
-            want_html()
-            continue
-        start = len(spy.items)
-        press(btn)
-        r = spy.wait("AwardCalendarOpenDay", start, timeout=120 if video else 12)
-        try:
-            m = r["data"]["awardcalendar"]["OpenDayMutation"]
-        except (TypeError, KeyError):
-            log.info("Kalendorius: %d dienos atsakymo negauta.", d["id"])
-            continue
-        credits = (m.get("lady_stats") or {}).get("credits")
-        if credits0 is not None and credits is not None and credits < credits0:
-            log.warning("Kalendorius: DEIMANTŲ SUMAŽĖJO (%s → %s) – sustabdoma!", credits0, credits)
-            notify_problem(MSG_TASK_FAILING, task="kalendorius (deimantai)", n=1)
-            return 12 * 3600
-        if m.get("status") != 1:
-            log.info("Kalendorius: %d diena neatsidarė (%s).", d["id"], m.get("message"))
-            continue
-        rw = (m.get("rewards") or {})
-        names = [x.get("tooltip") or x.get("type_name") or x.get("name") or "?" for x in
-                 (rw.get("regular") or []) + (rw.get("final") or [])]
-        amounts = [f"{x.get('name')} {x['amount']}" for x in rw.get("regular") or [] if x.get("amount")]
-        opened.append(f"{d['id']} d.: " + ", ".join(amounts or names or ["prizas"]))
-        count("calendar_days", note=f"„{title}“ {d['id']} diena")
-        if rw.get("final"):
-            count("calendar_final", note=title)
-        nap(2)
-    if opened:
-        log.info("Kalendorius „%s“: atidaryta – %s.", title, "; ".join(opened))
-    soon = [int(d["time_to_free_open"]) for d in days if not d.get("open") and (d.get("time_to_free_open") or 0) > 0]
-    return (min(soon) + COOLDOWN_BUFFER_SEC) if soon else 6 * 3600
+from renginiai.langeliai import (  # noqa: E402,F401
+    BLOCKS_SQ_SEL, BLOCKS_MAX_STEPS, blocks_need, blocks_groups, blocks_remove, blocks_gain, blocks_best_move,
+    blocks_booster_target, BLOCKS_NO_RESPONSE, blocks_dom_grid, blocks_sync_dom, _deals_closed,
+    blocks_close_buy_popup, BLOCKS_DAILY_EMERALDS, BLOCKS_LIFE_SEC, BLOCKS_MAX_EM_PER_ITEM, blocks_spent_today,
+    blocks_daily_limit, blocks_item_need, blocks_focus_need, blocks_items_left, blocks_item_chance, blocks_simulate,
+    blocks_buy_plan, _blocks_buy_lives, _blocks_no_lives, blocks_task, _blocks_info, _blocks, _blocks_click,
+    _blocks_after, blocks_owned_boosters, blocks_booster_cells, blocks_boosters_enough, _blocks_use_boosters,
+    _blocks_leave,
+)
+
+
+from renginiai.automatas import (  # noqa: E402,F401
+    SLOT_DAILY_EMERALDS, SLOT_TRY_SEC, slot_spent_today, slot_add_spent, slot_daily_limit, slot_body, slot_task,
+    _slot_diamonds_dropped, _slot, _slot_buy_boxes,
+)
+
+
+from renginiai.kalendorius import (  # noqa: E402,F401
+    CAL_DAY_SEL, calendar_task, _calendar,
+)
 
 
 def event_play(page, ev, href):
@@ -6694,572 +5065,17 @@ def event_play(page, ev, href):
     return None
 
 
-# ----------------------------------------------------------------------------
-# Lentelė (renginys „board“, pvz. „Tamsioji žiema“): zonoje 3×3 uždarų dėžučių; radus tris vienodus –
-# laimima (daiktas, doleriai ...). Dėžutės brangsta: 1, 1, 1, 2, 3 smaragdai, toliau – deimantai. Robotas
-# atidaro tik smaragdines ir laukia, kol lentelė nemokamai atsinaujins (laikmatis). „Pradėti žaidimą“ už
-# deimantus NIEKADA nespaudžiamas – tik kai nemokamas. Smaragdų – ne daugiau paros ribos („lentele <N>“)
-# ir ne žemiau bendro rezervo.
-# ----------------------------------------------------------------------------
-BOARD_DAILY_EMERALDS = 100       # lentelė: smaragdų per parą dėžutėms („lentele <N>“; 0 – nežaisti)
-BOARD_SQUARE_SEL = ".board-grid-wrapper .board-grid-item"
+from renginiai.lentele import (  # noqa: E402,F401
+    BOARD_DAILY_EMERALDS, BOARD_SQUARE_SEL, board_spent_today, board_add_spent, board_daily_limit, board_body,
+    board_task, _board_closed, _board_emerald_price, _board_reward_name, _board_wait, _board_free_reset, _board,
+)
 
 
-def board_spent_today():
-    st = state.get("board_spent")
-    return st["em"] if isinstance(st, dict) and st.get("day") == game_day() else 0
-
-
-def board_add_spent(n):
-    state["board_spent"] = {"day": game_day(), "em": board_spent_today() + int(n)}
-    save_state()
-    count("board_emeralds", n, quiet=True)
-
-
-def board_daily_limit():
-    v = state.get("board_daily_emeralds", BOARD_DAILY_EMERALDS)
-    return v if isinstance(v, int) and v >= 0 else BOARD_DAILY_EMERALDS
-
-
-def board_body(spy, op, start, timeout=12):
-    body = spy.wait(op, start, timeout=timeout)
-    try:
-        data = body["data"]["board"]
-        return data.get("EventInfo") or next(iter(data.values()))
-    except (KeyError, TypeError, StopIteration, AttributeError):
-        return None
-
-
-def board_task(page, path, left_sec=None):
-    spy = FmSpy(page, ops=("Board",))
-    try:
-        return _board(page, path, spy)
-    finally:
-        spy.close()
-
-
-def _board_closed(zone):
-    """Uždarų dėžučių indeksai (eilutėmis, kaip puslapyje) pagal serverio duomenis."""
-    cells = [c for row in (zone or {}).get("map") or [] for c in row]
-    return [i for i, c in enumerate(cells) if not c.get("is_opened") and not c.get("pending")]
-
-
-def _board_emerald_price(zone):
-    """Dėžutės kaina, jei ji vien smaragdais; kitaip (deimantai, doleriai) – 0."""
-    price = (zone or {}).get("price_open_square") or {}
-    return 0 if price.get("credits") or price.get("dollars") else int(price.get("emeralds") or 0)
-
-
-def _board_reward_name(x):
-    if x.get("type_name") in ("Dollars", "Emeralds", "Credits", "FashionPoints") or not x.get("name"):
-        return f'{x.get("tooltip") or x.get("type_name") or "prizas"} {x.get("amount") or ""}'.strip()
-    return x["name"]
-
-
-def _board_wait(reset_info, playable_left, limited, failed):
-    t = int((reset_info or {}).get("free_game_timeleft") or 0)
-    if failed:
-        return 30 * 60
-    if playable_left and limited:
-        return 3 * 3600  # paros riba / rezervas
-    return max(60, t + COOLDOWN_BUFFER_SEC) if t > 0 else 30 * 60  # laukiama nemokamos lentelės
-
-
-def _board_free_reset(page, spy, reset_info, credits0):
-    """Paspaudžia „Pradėti žaidimą“ tik jei jis nemokamas. Grąžina naujus zonos duomenis arba None."""
-    if not (reset_info or {}).get("is_reset_allowed") or int((reset_info or {}).get("free_game_timeleft") or 0) > 0:
-        return None
-    btn = page.evaluate("""() => { const b = document.querySelector('.reset-wrap button');
-        if (!b) return null;
-        const p = b.querySelector('.price-tag-credits, .price-tag-emeralds, .price-tag-dollars, [class*="icon-currency"]');
-        return {disabled: b.classList.contains('btn-disabled') || b.disabled,
-                price: p ? (parseInt(p.textContent.replace(/\\D/g, '')) || 0) : 0, cls: p ? p.className : ''}; }""")
-    if not btn or btn["disabled"] or btn["price"]:
-        if btn and not btn["disabled"] and btn["price"]:
-            log.info("Lentelė: „Pradėti žaidimą“ kainuoja (%s %s) – nespaudžiama, laukiama nemokamo.", btn["price"], btn["cls"])
-        return None
-    start = len(spy.items)
-    page.click(".reset-wrap button")
-    d = None
-    for _ in range(24):  # operacija vadinasi tiksliai „Board“ (kitos – GetBoardData, OpenBoardSquare)
-        hit = [b for op, b in spy.items[start:] if op == "Board"]
-        if hit:
-            try:
-                d = hit[-1]["data"]["board"]["ResetBoardMutation"]
-            except (KeyError, TypeError):
-                d = None
-            break
-        page.wait_for_timeout(500)
-    credits = fm_credits(page)
-    if credits0 is not None and credits is not None and credits < credits0:
-        log.warning("Lentelė: DEIMANTŲ SUMAŽĖJO (%s → %s) – sustabdoma!", credits0, credits)
-        notify_problem(MSG_TASK_FAILING, task="lentelė (deimantai)", n=1)
-        return False
-    if not d or d.get("status") != 1:
-        log.info("Lentelė: nauja lentelė nepradėta (%s).", (d or {}).get("message"))
-        return None
-    log.info("Lentelė: pradėta nauja lentelė (nemokamai).")
-    nap(2)
-    return d
-
-
-def _board(page, path, spy):
-    start = len(spy.items)
-    open_page(page, path, quiet=True)
-    info = board_body(spy, "GetBoardData", start, timeout=15)
-    if not info:
-        log.info("Lentelė: puslapio duomenų negauta – bandysiu po 30 min.")
-        want_html()
-        return 30 * 60
-    if info.get("is_event_completed"):
-        log.info("Lentelė: visi daiktai surinkti.")
-        return 12 * 3600
-    if not info.get("can_be_played", True):
-        log.info("Lentelė: renginio dabar žaisti negalima.")
-        return 6 * 3600
-    zone = info.get("zone_info") or {}
-    reset_info = info.get("reset_board_info") or {}
-    credits0 = fm_credits(page)
-    if not wait_for(page, BOARD_SQUARE_SEL, timeout=15):
-        log.info("Lentelė: dėžučių puslapyje nerasta.")
-        want_html()
-        return 30 * 60
-    nap(1.5)  # lentelės atsiradimo animacija
-    opened = items = spent = 0
-    limited = failed = False
-    found = []
-    for _board_round in range(3):  # kitas ratas – jei buvo nemokamai pradėta nauja lentelė
-        closed = _board_closed(zone)
-        if not closed or not _board_emerald_price(zone):  # lentelė išnaudota (likusios – tik už deimantus)
-            d = _board_free_reset(page, spy, reset_info, credits0)
-            if d is False:
-                return 12 * 3600
-            if not d:
-                break
-            reset_info = d.get("reset_board_info") or reset_info
-            zone = dict(zone, map=d.get("map") or [], price_open_square=d.get("price_open_square") or zone.get("price_open_square"))
-            continue
-        while closed and _board_emerald_price(zone):
-            em = _board_emerald_price(zone)
-            if board_spent_today() + em > board_daily_limit():
-                if board_daily_limit():
-                    log.info("Lentelė: šiandien jau išleista %d/%d smaragd.", board_spent_today(), board_daily_limit())
-                limited = True
-                break
-            if not reserve_allows(em, "Lentelė", page):
-                limited = True
-                break
-            idx = closed[0]
-            squares = page.query_selector_all(BOARD_SQUARE_SEL)
-            if idx >= len(squares):
-                log.info("Lentelė: dėžučių puslapyje %d, o duomenyse %d – stabdoma.", len(squares), len(closed))
-                want_html()
-                failed = True
-                break
-            sq = squares[idx]
-            tag = sq.evaluate("""e => { const t = e.querySelector('.board-price-tag');
-                return {cls: e.className, price: t ? [t.className, parseInt(t.textContent.replace(/\\D/g, '')) || 0] : null}; }""")
-            if (" opened" in f" {tag['cls']} " or not tag["price"] or "emerald" not in tag["price"][0]
-                    or "credit" in tag["price"][0] or tag["price"][1] != em):
-                log.info("Lentelė: dėžutės kaina puslapyje neatitinka (%s) – neatidaroma.", tag)
-                want_html()
-                failed = True
-                break
-            start = len(spy.items)
-            sq.click()
-            d = board_body(spy, "OpenBoardSquare", start, timeout=12)
-            credits = fm_credits(page)
-            if credits0 is not None and credits is not None and credits < credits0:
-                log.warning("Lentelė: DEIMANTŲ SUMAŽĖJO (%s → %s) – sustabdoma!", credits0, credits)
-                notify_problem(MSG_TASK_FAILING, task="lentelė (deimantai)", n=1)
-                return 12 * 3600
-            if not d or d.get("status") != 1:
-                log.info("Lentelė: dėžutė neatsidarė (%s).", (d or {}).get("message"))
-                failed = True
-                break
-            opened += 1
-            spent += em
-            board_add_spent(em)
-            count("board_squares", quiet=True)
-            rw = d.get("rewards") or {}
-            for x in (rw.get("regular") or []) + (rw.get("final") or []):
-                name = _board_reward_name(x)
-                found.append(name)
-                items += 1
-                count("board_items", note=f"{name} ({zone.get('name') or 'zona'})", quiet=True)
-            if rw.get("final"):
-                count("board_zones", note=zone.get("name") or "zona")
-            reset_info = d.get("reset_board_info") or reset_info
-            if d.get("is_event_completed"):
-                log.info("Lentelė: atidaryta %d dėž., laimėta: %s. Renginys užbaigtas!", opened, ", ".join(found) or "–")
-                return 12 * 3600
-            if d.get("is_zone_completed"):
-                log.info("Lentelė: zona „%s“ užbaigta – kita zona.", zone.get("name") or "?")
-                log.info("Lentelė: atidaryta %d dėž. (%d smaragd.), laimėta prizų %d%s.", opened, spent, items,
-                         f" – {', '.join(found)}" if found else "")
-                return 60  # kita zona – iš naujo nuskaitomas puslapis
-            zone = d.get("zone_info") or zone
-            closed = _board_closed(zone)
-            nap(1.5)  # dėžutės atidarymo animacija
-        if failed or limited:
-            break
-    if opened:
-        log.info("Lentelė: atidaryta %d dėž. (%d smaragd.), laimėta prizų %d%s.", opened, spent, items,
-                 f" – {', '.join(found)}" if found else "")
-    return _board_wait(reset_info, bool(_board_closed(zone)) and bool(_board_emerald_price(zone)), limited, failed)
-
-
-# ----------------------------------------------------------------------------
-# Atminties žaidimas (renginys „memory“): lentelėje (pvz. 4×3) uždarytos kortelės poromis. Atverčiamos dvi:
-# jei vienodos – lieka atverstos ir duoda prizą (daiktą, kaspinėlių ...), jei ne – užsiverčia atgal.
-# Kortelė kainuoja 2 smaragdus (kol yra nemokamų bandymų – nemokamai). Robotas įsimena kiekvieną pamatytą
-# kortelę (state["memory_cards"]), todėl pirma atverčia žinomas poras, o nežinomą kortelę – tik kai poros nėra.
-# „Pradėti žaidimą“ (nauja lentelė) spaudžiamas tik kai jis nemokamas; deimantais niekada nemokama.
-# ----------------------------------------------------------------------------
-MEMORY_DAILY_EMERALDS = 100      # atmintis: smaragdų per parą kortelėms („atmintis <N>“; 0 – tik nemokami bandymai)
-MEMORY_CELL_SEL = ".memory-grid-wrapper > div"
-MEMORY_CURRENCY_KEYS = {"Dollars": "earn_dollars", "Emeralds": "earn_emerald", "FashionPoints": "earn_fashion_points"}
-
-
-def memory_spent_today():
-    st = state.get("memory_spent")
-    return st["em"] if isinstance(st, dict) and st.get("day") == game_day() else 0
-
-
-def memory_add_spent(n):
-    state["memory_spent"] = {"day": game_day(), "em": memory_spent_today() + int(n)}
-    save_state()
-    count("memory_emeralds", n, quiet=True)
-
-
-def memory_daily_limit():
-    v = state.get("memory_daily_emeralds", MEMORY_DAILY_EMERALDS)
-    return v if isinstance(v, int) and v >= 0 else MEMORY_DAILY_EMERALDS
-
-
-def memory_body(spy, op, start, timeout=12):
-    body = spy.wait(op, start, timeout=timeout)
-    try:
-        data = body["data"]["memory"]
-        return data.get("EventInfo") or next(iter(data.values()))
-    except (KeyError, TypeError, StopIteration, AttributeError):
-        return None
-
-
-def memory_task(page, path, left_sec=None):
-    spy = FmSpy(page, ops=("Memory",))  # MemoryEventData, EventMemoryOpenGridSquareMutation, EventMemoryResetBoardMutation
-    try:
-        return _memory(page, path, spy)
-    finally:
-        spy.close()
-
-
-def _memory_cells(zone):
-    """Langeliai pagal serverio duomenis: {(x, y): (dom_index, būsena, reikšmė)}; būsena – closed / pending / matched.
-    Netikri (tušti formos) langeliai praleidžiami, bet DOM indeksą užima (žaidimas juos irgi piešia)."""
-    cells, i = {}, 0
-    for x, row in enumerate((zone or {}).get("map") or []):
-        for y, c in enumerate(row or []):
-            c = c or {}
-            v = c.get("value")
-            if c.get("is_opened") is None or (c.get("is_opened") and not v):
-                kind = None  # netikras langelis
-            elif c.get("is_opened"):
-                kind = "matched"
-            elif c.get("pending"):
-                kind = "pending"
-            else:
-                kind = "closed"
-            if kind:
-                cells[(x, y)] = (i, kind, v or None)
-            i += 1
-    return cells
-
-
-def _memory_price(zone):
-    """Kiek smaragdų kainuos kita kortelė: 0 – nemokamas bandymas; None – kaina ne smaragdais (deimantai / doleriai)."""
-    if int((zone or {}).get("free_tries_left") or 0) > 0:
-        return 0
-    price = (zone or {}).get("open_square_price") or {}
-    if price.get("credits") or price.get("dollars"):
-        return None
-    return int(price.get("emeralds") or 0) or None
-
-
-class _MemoryBook:
-    """Pamatytų kortelių atmintis (išlieka tarp paleidimų). seen – kas tikrai matyta atvertus;
-    map – reikšmės, kurias serveris atsiunčia dar neatverstoms (naudojamos, kol jos neprieštarauja tikroms)."""
-    def __init__(self, event_id, zone_id):
-        key = f"{event_id}:{zone_id}"
-        st = state.get("memory_cards")
-        if not isinstance(st, dict) or st.get("key") != key:
-            st = {"key": key, "seen": {}, "map_ok": True, "matched": 0}
-        self.st = st
-        state["memory_cards"] = st
-
-    def forget(self):
-        self.st.update(seen={}, map_ok=True, matched=0)
-
-    def sync(self, cells):
-        matched = sum(1 for _, k, _ in cells.values() if k == "matched")
-        if matched < self.st.get("matched", 0):  # atverstų sumažėjo – lentelė pradėta iš naujo (pvz. ranka)
-            self.forget()
-        self.st["matched"] = matched
-
-    def value(self, pos, cells):
-        v = self.st["seen"].get(f"{pos[0]},{pos[1]}")
-        if v is None and self.st.get("map_ok") and pos in cells:
-            v = cells[pos][2]
-        return v
-
-    def saw(self, pos, value, cells):
-        if value is None:
-            return
-        k = f"{pos[0]},{pos[1]}"
-        old = self.st["seen"].get(k)
-        if old is not None and old != value:  # įsiminta neteisingai – lentelė pasikeitusi
-            self.st["seen"] = {}
-        if self.st.get("map_ok") and pos in cells and cells[pos][2] not in (None, value):
-            self.st["map_ok"] = False  # serverio reikšmės neatverstoms – ne tikros; jomis nebesiremiama
-        self.st["seen"][k] = value
-
-
-def _memory_pick(cells, book, pending):
-    """Kurią kortelę versti. pending – jau atversta pirmoji poros kortelė (arba None)."""
-    closed = [p for p, (_, k, _) in cells.items() if k == "closed" and p != pending]
-    if not closed:
-        return None
-    known = {p: book.value(p, cells) for p in closed}
-    known = {p: v for p, v in known.items() if v is not None}
-    unknown = [p for p in closed if p not in known]
-    if pending is not None:
-        pv = book.value(pending, cells)
-        match = [p for p, v in known.items() if pv is not None and v == pv]
-        return match[0] if match else random.choice(unknown or closed)
-    by_value = {}
-    for p, v in known.items():
-        by_value.setdefault(v, []).append(p)
-    pair = next((ps for ps in by_value.values() if len(ps) >= 2), None)
-    if pair:
-        return pair[0]
-    return random.choice(unknown or closed)
-
-
-def _memory_free_reset(page, spy, info, credits0):
-    """„Pradėti žaidimą“ – tik nemokamas (reset_cooldown 0). Grąžina ResetBoardMutation duomenis, None arba False (deimantai)."""
-    if not info.get("is_reset_allowed") or int(info.get("reset_cooldown") or 0) > 0:
-        return None
-    btn = page.evaluate("""() => { const b = document.querySelector('.memory-grid-and-btn-wrapper .reset-wrap button');
-        if (!b) return null;
-        const tag = b.querySelector('.price-tag');
-        return {free: b.classList.contains('btn-free-reset') && (!tag || tag.classList.contains('hidden')),
-                disabled: b.classList.contains('btn-disabled') || b.disabled}; }""")
-    if not btn or btn["disabled"] or not btn["free"]:
-        if btn and not btn["disabled"]:
-            log.info("Atmintis: „Pradėti žaidimą“ ne nemokamas – nespaudžiama, laukiama nemokamo.")
-        return None
-    start = len(spy.items)
-    # mygtukas nuolat „pulsuoja“ (CSS animacija), todėl Playwright page.click() jo niekada nelaiko stabiliu – spaudžiama JS
-    if not click(page, ".memory-grid-and-btn-wrapper .reset-wrap button"):
-        return None
-    d = memory_body(spy, "ResetBoard", start, timeout=12)
-    credits = fm_credits(page)
-    if credits0 is not None and credits is not None and credits < credits0:
-        log.warning("Atmintis: DEIMANTŲ SUMAŽĖJO (%s → %s) – sustabdoma!", credits0, credits)
-        notify_problem(MSG_TASK_FAILING, task="atminties žaidimas (deimantai)", n=1)
-        return False
-    if not d or d.get("status") != 1:
-        log.info("Atmintis: nauja lentelė nepradėta (%s).", (d or {}).get("message"))
-        return None
-    count("memory_games", note="nemokamai")
-    nap(6)  # kortelės sumaišomos ir išdėliojamos (animacija)
-    return d
-
-
-def _memory_rewards(d, zone_name, found):
-    rw = d.get("rewards") or {}
-    earned = {}
-    for x in (rw.get("regular") or []) + (rw.get("collectible") or []) + (rw.get("final") or []):
-        key = MEMORY_CURRENCY_KEYS.get(x.get("type_name"))
-        if key and x.get("amount"):
-            earned[key] = earned.get(key, 0) + int(x["amount"])
-            continue
-        name = _board_reward_name(x)
-        found.append(name)
-        count("memory_items", note=f"{name} ({zone_name})", quiet=True)
-    if earned:
-        count_earnings("Atminties žaidimas", earned, src="memory")
-    if rw.get("final"):
-        count("memory_zones", note=zone_name)
-
-
-def _memory_open(page, spy, cells, pos, em, credits0):
-    """Atverčia vieną kortelę. Grąžina OpenGridSquareMutation duomenis, None (nepavyko) arba False (deimantai)."""
-    idx = cells[pos][0]
-    for attempt in range(2):
-        els = page.query_selector_all(MEMORY_CELL_SEL)
-        if idx >= len(els):
-            log.info("Atmintis: kortelių puslapyje %d, o duomenyse daugiau – stabdoma.", len(els))
-            want_html()
-            return None
-        el = els[idx]
-        tag = el.evaluate("""e => { const t = e.querySelector('.square-price-tag');
-            return {cls: e.className, price: t ? [t.className, parseInt(t.textContent.replace(/\\D/g, '')) || 0] : null}; }""")
-        cls = f" {tag['cls']} "
-        if " memory-grid-item " not in cls or " opened " in cls or " pending " in cls or "fake" in cls:
-            log.info("Atmintis: kortelė puslapyje atrodo kitaip nei duomenyse (%s) – neatverčiama.", tag["cls"])
-            want_html()
-            return None
-        if em and (not tag["price"] or "emerald" not in tag["price"][0] or "credit" in tag["price"][0]
-                   or tag["price"][1] != em):
-            log.info("Atmintis: kortelės kaina puslapyje neatitinka (%s) – neatverčiama.", tag["price"])
-            want_html()
-            return None
-        if not em and tag["price"]:
-            log.info("Atmintis: kortelė turėjo būti nemokama, bet rodoma kaina (%s) – neatverčiama.", tag["price"])
-            want_html()
-            return None
-        start = len(spy.items)
-        press(el)  # kortelės irgi animuojamos – spaudžiama JS (kaip visur robote)
-        d = memory_body(spy, "OpenGridSquare", start, timeout=8)
-        credits = fm_credits(page)
-        if credits0 is not None and credits is not None and credits < credits0:
-            log.warning("Atmintis: DEIMANTŲ SUMAŽĖJO (%s → %s) – sustabdoma!", credits0, credits)
-            notify_problem(MSG_TASK_FAILING, task="atminties žaidimas (deimantai)", n=1)
-            return False
-        if d:
-            return d
-        nap(3)  # kortelės dar užsiverčia / sprogsta (animacija) – spaudimas ignoruotas
-    return None
-
-
-def _memory(page, path, spy):
-    start = len(spy.items)
-    open_page(page, path, quiet=True)
-    info = memory_body(spy, "MemoryEventData", start, timeout=15)
-    if not info:
-        log.info("Atmintis: puslapio duomenų negauta – bandysiu po 30 min.")
-        want_html()
-        return 30 * 60
-    if not info.get("can_be_played", True):
-        log.info("Atmintis: renginio dabar žaisti negalima.")
-        return 6 * 3600
-    zone = info.get("zone_info") or {}
-    if zone.get("same_squares_count") not in (None, 2):
-        log.info("Atmintis: kortelės ne poromis (po %s) – robotas tokio dar nemoka.", zone.get("same_squares_count"))
-        want_html()
-        return 12 * 3600
-    zone_name = zone.get("name") or "zona"
-    if zone.get("is_completed"):
-        log.info("Atmintis: zona „%s“ jau užbaigta – visi prizai surinkti.", zone_name)
-        return 12 * 3600
-    book = _MemoryBook(info.get("id"), zone.get("id"))
-    credits0 = fm_credits(page)
-    if not wait_for(page, MEMORY_CELL_SEL, timeout=15):
-        log.info("Atmintis: kortelių puslapyje nerasta.")
-        want_html()
-        return 30 * 60
-    nap(4)  # kortelių atsiradimo animacija
-    flips = pairs = spent = 0
-    found = []
-    limited = failed = False
-    for _memory_round in range(3):  # kitas ratas – jei buvo nemokamai pradėta nauja lentelė
-        cells = _memory_cells(zone)
-        closed = [p for p, (_, k, _) in cells.items() if k in ("closed", "pending")]
-        if not info.get("has_played_event") or not closed:
-            d = _memory_free_reset(page, spy, info, credits0)
-            if d is False:
-                return 12 * 3600
-            if not d:
-                break
-            book.forget()
-            info = dict(info, has_played_event=True, reset_cooldown=d.get("reset_cooldown"),
-                        is_reset_allowed=d.get("is_reset_allowed"))
-            zone = dict(zone, map=d.get("map") or [], free_tries_left=d.get("free_tries_left", zone.get("free_tries_left")))
-            log.info("Atmintis: pradėta nauja lentelė (nemokamai).")
-            continue
-        book.sync(cells)
-        pending = next((p for p, (_, k, _) in cells.items() if k == "pending"), None)
-        while True:
-            pos = _memory_pick(cells, book, pending)
-            if pos is None:
-                break
-            em = _memory_price(zone)
-            if em is None:
-                log.info("Atmintis: nemokamų bandymų nėra, o kortelė kainuoja ne smaragdais – laukiama.")
-                limited = True
-                break
-            # poros pradžiai reikia sumos abiem kortelėms (kad pirmoji neliktų viena)
-            free = int(zone.get("free_tries_left") or 0)
-            full = _memory_price(dict(zone, free_tries_left=0))
-            if pending is None and free < 2 and full is None:
-                log.info("Atmintis: antroji kortelė kainuotų ne smaragdais – pora nepradedama.")
-                limited = True
-                break
-            need = em if pending is not None else em + (0 if free >= 2 else full)
-            if need and memory_spent_today() + need > memory_daily_limit():
-                if memory_daily_limit():
-                    log.info("Atmintis: šiandien jau išleista %d/%d smaragd.", memory_spent_today(), memory_daily_limit())
-                limited = True
-                break
-            if need and not reserve_allows(need, "Atmintis", page):
-                limited = True
-                break
-            d = _memory_open(page, spy, cells, pos, em, credits0)
-            if d is False:
-                return 12 * 3600
-            if not d or d.get("status") != 1:
-                log.info("Atmintis: kortelė neatsivertė (%s).", (d or {}).get("message"))
-                failed = True
-                break
-            flips += 1
-            count("memory_flips", quiet=True)
-            if em:
-                spent += em
-                memory_add_spent(em)
-            sq = d.get("square_info") or {}
-            value = sq.get("value")
-            book.saw(pos, value, cells)
-            first = pending
-            zone = d.get("zone_info") or zone
-            info = dict(info, **{k: v for k, v in (d.get("event_info") or {}).items() if k in ("reset_cooldown", "is_reset_allowed")})
-            cells = _memory_cells(zone)
-            if first is None:
-                pending = pos
-                nap(1.5)  # kortelės atsivertimo animacija
-                continue
-            pending = None
-            if value is not None and value == book.value(first, cells) or (cells.get(pos) or (0, ""))[1] == "matched":
-                pairs += 1
-                count("memory_pairs", quiet=True)
-                _memory_rewards(d, zone_name, found)
-                nap(3)  # poros „sprogimo“ animacija
-            else:
-                nap(3.5)  # kortelės užsiverčia atgal
-            book.sync(cells)
-            save_state()
-            if zone.get("is_completed"):
-                log.info("Atmintis: zona „%s“ užbaigta – kita zona.", zone_name)
-                log.info("Atmintis: atversta %d kort. (%d smaragd.), porų %d%s.", flips, spent, pairs,
-                         f" – {', '.join(found)}" if found else "")
-                return 60  # kita zona – iš naujo nuskaitomas puslapis
-        save_state()
-        if failed or limited:
-            break
-        if any(k in ("closed", "pending") for _, k, _ in _memory_cells(zone).values()):
-            break  # dar liko kortelių, bet nebėra kuo žaisti
-    if flips:
-        log.info("Atmintis: atversta %d kort. (%d smaragd.), porų %d%s.", flips, spent, pairs,
-                 f" – {', '.join(found)}" if found else "")
-    if failed:
-        return 30 * 60
-    if limited:
-        return 3 * 3600
-    t = int(info.get("reset_cooldown") or 0)
-    left = any(k in ("closed", "pending") for _, k, _ in _memory_cells(zone).values())
-    if not left:
-        return max(60, t + COOLDOWN_BUFFER_SEC) if t > 0 else 30 * 60  # laukiama nemokamos naujos lentelės
-    return 3 * 3600
+from renginiai.atmintis import (  # noqa: E402,F401
+    MEMORY_DAILY_EMERALDS, MEMORY_CELL_SEL, MEMORY_CURRENCY_KEYS, memory_spent_today, memory_add_spent,
+    memory_daily_limit, memory_body, memory_task, _memory_cells, _memory_price, _MemoryBook, _memory_pick,
+    _memory_free_reset, _memory_rewards, _memory_open, _memory,
+)
 
 
 # ----------------------------------------------------------------------------
@@ -7267,6 +5083,19 @@ def _memory(page, path, spy):
 # renginys, kurį robotas moka žaisti (FLASHBACK_PLAYABLE), ir žaidžiamas kaip įprastas renginys. Jam pasibaigus
 # (trukmė 3 d.) vieta vėl laisva – renkamasi kitas. Spaudžiama tik „Nemokamai“ ir „Aktyvuoti“.
 # ----------------------------------------------------------------------------
+# Iš kurių skaitiklių matyti, kad robotas renginio tipą tikrai žaidė (ne tik turi kodą)
+EVENT_PLAYED_KEYS = {
+    "teleport": ("teleport_trips", "grid_opened"), "map": ("map_opened",), "solitaire": ("sol_games", "sol_cards"),
+    "gifts": ("gifts_bought", "gifts_opened"), "fashion_magazine": ("fm_opened",), "dice": ("dice_games",),
+    "blocks": ("blocks_games",), "slot": ("slot_spins",), "board": ("board_squares",), "memory": ("memory_flips",),
+}
+
+
+def event_type_untested(t):
+    keys = EVENT_PLAYED_KEYS.get(t)
+    return bool(keys) and not any(stats["total"].get(k) for k in keys)
+
+
 FLASHBACK_TILES_JS = """() => [...document.querySelectorAll('.more-flashbacks-list-js .flashback-item-js')].map(t => {
     const a = t.querySelector('.view-event-button a'), u = t.querySelector('.unlock-event-button');
     const r = ((t.querySelector('.all-rewards-button-label') || {}).textContent || '').match(/(\\d+)\\s*\\/\\s*(\\d+)/);
@@ -7321,7 +5150,12 @@ def choose_flashback(page, busy_types):
         log.info("Nemokamų kartojamų renginių, kuriuos robotas moka (%s), nerasta.", ", ".join(allowed))
         page.keyboard.press("Escape")
         return None
-    pick = random.choice(fresh or tiles)
+    # pirmiausia – tipai, kurių robotas dar nė karto tikrai nežaidė (kad būtų patikrinti žaidime)
+    untested = [t for t in (fresh or tiles) if event_type_untested(pattern.match(t["href"]).group(1))]
+    if untested:
+        log.info("Kartojami renginiai: renkamasi dar neišbandytas tipas (%s).",
+                 ", ".join(sorted({pattern.match(t["href"]).group(1) for t in untested})))
+    pick = random.choice(untested or fresh or tiles)
     tile = page.query_selector(f'.more-flashbacks-list-js .flashback-item-js[data-id="{pick["id"]}"]')
     tile.scroll_into_view_if_needed()
     tile.hover()
@@ -7413,1239 +5247,25 @@ def event_task(page):
     return max(60, min(waits)) if waits else 12 * 3600
 
 
-# ----------------------------------------------------------------------------
-# Žemėlapiai (renginys „map“): 6 zonos, kiekvienoje 11×11 langelių ir 36 paslėpti daiktai (+ finalinis prizas).
-# Užuominų nėra: atverstas langelis – arba daikto dalis, arba tuščias (sužinoma tik iš serverio atsakymo).
-# Langelis kainuoja 1 bandymą (daugiausiai 5, +1 kas 10 min.) IR 2 smaragdus; be bandymų kaina – deimantais.
-# ----------------------------------------------------------------------------
-MAP_PRICE_SEL = ".zone-grid-price-area-wrapper .square-price-tag"
-MAP_REWARD_KEYS = {"fashion": "earn_fashion_points", "mados": "earn_fashion_points", "dollar": "earn_dollars",
-                   "doler": "earn_dollars", "emerald": "earn_emerald", "smarag": "earn_emerald", "key": "earn_keys",
-                   "rakt": "earn_keys", "exp": "earn_exp"}
-MAP_TRIES_SEL = ".currency-tries .currency-circle-full"
-
-
-def map_spent_today():
-    st = state.get("map_spent")
-    return st["em"] if isinstance(st, dict) and st.get("day") == game_day() else 0
-
-
-def map_daily_limit():
-    v = state.get("map_daily_emeralds", MAP_DAILY_EMERALDS)
-    return v if isinstance(v, int) and v >= 0 else MAP_DAILY_EMERALDS
-
-
-def map_choose(cols, n, opened, hits):
-    """
-    Kurį langelį versti. Daiktai guli grupelėmis (linijomis / krūvelėmis): šalia rasto daikto – ~40 % tikimybė,
-    kitur – ~20 %. Todėl:
-      1) pirma – rastų daiktų šoniniai kaimynai; jei du daiktai jau vienoje linijoje – linija tęsiama (kaip jūrų mūšis);
-         įstrižai – mažas balas;
-      2) jei kaimynų neliko – „medžioklė“ šachmatine tvarka (r + c lyginis), renkantis langelius su daugiausiai
-         neatverstų kaimynų (radus daiktą, aplink bus kur ieškoti).
-    """
-    rows = (n + cols - 1) // cols
-
-    def at(r, c):
-        return r * cols + c if 0 <= r < rows and 0 <= c < cols and r * cols + c < n else None
-    cand = [i for i in range(n) if i not in opened]
-    if not cand:
-        return None
-    score = {}
-    for i in cand:
-        r, c = divmod(i, cols)
-        sc = 0.0
-        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            j = at(r + dr, c + dc)
-            if j in hits:
-                sc += 2
-                if at(r + 2 * dr, c + 2 * dc) in hits:
-                    sc += 2  # tęsia liniją
-        for dr, dc in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
-            if at(r + dr, c + dc) in hits:
-                sc += 0.5
-        score[i] = sc
-    best = max(score.values())
-    if best > 0:
-        return random.choice([i for i in cand if score[i] == best])
-
-    def hunt(i):
-        r, c = divmod(i, cols)
-        closed = sum(1 for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))
-                     if at(r + dr, c + dc) is not None and at(r + dr, c + dc) not in opened)
-        return ((r + c) % 2 == 0, closed)
-    top = max(hunt(i) for i in cand)
-    return random.choice([i for i in cand if hunt(i) == top])
-
-
-def map_enter_zone(page, path):
-    """
-    Atidaro renginį (path=None – lieka dabartiniame puslapyje); jei rodomas žemėlapis – „Įeiti“ į aktyvią zoną ir
-    lange dar kartą „Įeiti“. True – langeliai matomi.
-    """
-    if path:
-        open_page(page, path)
-    # laukiama, kol pasirodys arba langeliai, arba zonų sąrašas (lėtai kraunantis – iki 20 s)
-    wait_for(page, f"{SEL_GRID_SQUARE}, .map-zone-status", timeout=20)
-    if page.query_selector(SEL_GRID_SQUARE):
-        return True
-    btn = page.query_selector(".map-zone-status.active .map-zone-enter-btn")
-    if not btn:
-        return map_next_zone(page)
-    press(btn)
-    for _ in range(20):
-        nap(0.5)
-        second = page.evaluate_handle("""() => [...document.querySelectorAll('.map-details-popup button, .zone-details-wrapper button')]
-            .find(b => b.getClientRects().length && /įeiti/i.test(b.innerText)) || null""")
-        if second.evaluate("e => !!e"):
-            second.evaluate("e => e.click()")
-            count("clicks")
-            break
-    return wait_for(page, SEL_GRID_SQUARE, timeout=15)
-
-
-MAP_HOOK_JS = """() => {
-    // Atsako į langelio atvertimą (GraphQL „EventMapsOpenGrid“) kopija į window.__apMap – kad nereikėtų skaityti tinklo
-    if (window.__apMapHooked) return;
-    window.__apMapHooked = true;
-    const orig = window.fetch;
-    window.fetch = async function (...args) {
-        const res = await orig.apply(this, args);
-        try {
-            const body = args[1] && args[1].body;
-            if (typeof body === 'string' && body.includes('EventMapsOpenGrid')) {
-                const vars = JSON.parse(body).variables || {};
-                res.clone().json().then(j => { window.__apMap = {vars, data: ((j.data || {}).maps || {}).OpenGridBoxMutation || null}; })
-                    .catch(() => {});
-            }
-        } catch (e) {}
-        return res;
-    };
-}"""
-MAP_STATE_JS = """sel => {
-    const sq = [...document.querySelectorAll(sel)];
-    const m = (document.body.innerText.match(/(\\d+)\\s*\\/\\s*37\\b/) || [])[1];
-    const cr = document.querySelector('#player-credits');
-    const price = document.querySelector('.zone-grid-price-area-wrapper .square-price-tag');
-    return {opened: sq.map(s => s.classList.contains('opened')),
-            tries: document.querySelectorAll('.currency-tries .currency-circle-full').length,
-            found: m ? +m : null,
-            credits: cr ? parseInt(cr.textContent.replace(/\\D/g, '')) : null,
-            priceCls: price ? price.className : '', price: price ? parseInt(price.textContent) : null,
-            timer: ((document.querySelector('.currency-timer-new-try b') || {}).textContent || '').trim()};
-}"""
-
-
-def map_next_zone(page):
-    """
-    Aktyvios zonos nėra (ankstesnė baigta). Kita zona atsirakina pati po laikmačio – arba iškart už deimantus
-    („Atrakinti“), ko robotas NIEKADA nespaudžia. Atidaro pirmos nebaigtos zonos langą: jei jame paprastas „Įeiti“
-    (be kainos) – įeina; jei rodoma „Atsirakins po ...“ – įsimena laiką (state["map_unlock_at"]). True – įėjo.
-    """
-    z = page.query_selector(".map-zone-status:not(.completed) .map-zone-enter-btn")
-    if not z:
-        log.info("Žemėlapis: visos zonos baigtos! 🎉")
-        state["map_unlock_at"] = time.time() + 24 * 3600
-        return False
-    press(z)
-    nap(2.5)
-    info = page.evaluate("""() => { const pop = document.querySelector('.map-details-popup');
-        if (!pop || !pop.getClientRects().length) return null;
-        const btns = [...pop.querySelectorAll('button')].filter(b => b.getClientRects().length && /įeiti/i.test(b.innerText));
-        const free = btns.find(b => !b.querySelector('[class*=price], [class*=credit], [class*=diamond]') && !/credit|price/.test(b.className));
-        if (free) free.setAttribute('data-ap-enter', '1');
-        const m = pop.innerText.match(/Atsirakins po\\s*([\\d:]+)/i);
-        return {free: !!free, timer: m ? m[1] : ''}; }""")
-    if info and info["free"]:
-        press(page.query_selector("[data-ap-enter='1']"))
-        log.info("Žemėlapis: įeinama į kitą zoną.")
-        return wait_for(page, SEL_GRID_SQUARE, timeout=15)
-    left = parse_timer((info or {}).get("timer"))
-    if left:
-        if abs(state.get("map_unlock_at", 0) - (time.time() + left)) > 300:
-            log.info("Žemėlapis: kita zona atsirakins %s (už deimantus – niekada).", when(time.time() + left))
-        state["map_unlock_at"] = time.time() + left
-    else:
-        log.info("Žemėlapis: kitos zonos būsena neaiški – tikrinsiu po 1 val.")
-        want_html()
-        state["map_unlock_at"] = time.time() + 3600
-    save_state()
-    return False
-
-
-def map_task(page, path):
-    limit = map_daily_limit()
-    if not limit:
-        log.info("Žemėlapis išjungtas (zemelapis 0).")
-        return 6 * 3600
-    if not map_enter_zone(page, path):
-        return max(300, state.get("map_unlock_at", time.time() + 3600) - time.time() + 120)
-    cells = state.setdefault("map_cells", {})
-    flips = found_now = 0
-    st = page.evaluate(MAP_STATE_JS, SEL_GRID_SQUARE)
-    if (st["found"] or 0) >= 37 or (st["opened"] and all(st["opened"])):
-        # rodoma jau baigta zona (žaidimas atsimena paskutinę) – grįžtama į žemėlapį ir einama į aktyvią
-        log.info("Žemėlapis: rodoma baigta zona (%s/37) – einama į kitą.", st["found"])
-        back = page.query_selector(".event-header-back-button")
-        if back:
-            press(back)
-            wait_for(page, ".map-zone-status", timeout=15)  # laukiama, kol tikrai pasirodys zonų sąrašas
-            nap(1)
-        if not map_enter_zone(page, None) or (page.evaluate(MAP_STATE_JS, SEL_GRID_SQUARE)["found"] or 0) >= 37:
-            return max(300, state.get("map_unlock_at", time.time() + 3600) - time.time() + 120)
-        cells.clear()
-        st = page.evaluate(MAP_STATE_JS, SEL_GRID_SQUARE)
-    credits_start = st["credits"]
-    while flips < 5 and st["tries"]:
-        # Saugikliai: kaina turi būti smaragdais ir ne didesnė nei MAP_MAX_PRICE (be bandymų ji – deimantais)
-        if "icon-currency-emeralds" not in st["priceCls"].split() or not st["price"] or st["price"] > MAP_MAX_PRICE:
-            log.info("Žemėlapis: langelio kaina %s (%s) – nespaudžiama.", st["price"], st["priceCls"].split()[-1:] or "?")
-            break
-        price = st["price"]
-        if map_spent_today() + price > limit:
-            log.info("Žemėlapis: šiandien jau išleista %d smaragdų (riba %d).", map_spent_today(), limit)
-            break
-        if not reserve_allows(price, "Žemėlapis", page):
-            break
-        opened = {i for i, o in enumerate(st["opened"]) if o}
-        hits = set(cells.get("hits", [])) & opened
-        cols = (page.evaluate(GRID_READ_JS, SEL_GRID_SQUARE) or {}).get("cols") or 11
-        i = map_choose(cols, len(st["opened"]), opened, hits)
-        if i is None:
-            log.info("Žemėlapis: neatverstų langelių neliko.")
-            break
-        page.evaluate(MAP_HOOK_JS)
-        page.evaluate("() => { window.__apMap = null; }")
-        press(page.query_selector_all(SEL_GRID_SQUARE)[i])
-        after, answer = st, None
-        for k in range(24):  # iki 12 s: laukiama, kol langelis bus atverstas
-            nap(0.5)
-            after = page.evaluate(MAP_STATE_JS, SEL_GRID_SQUARE)
-            answer = page.evaluate("() => window.__apMap")
-            if i < len(after["opened"]) and after["opened"][i] and (answer or after["found"] != st["found"] or k > 6):
-                break
-        if not (i < len(after["opened"]) and after["opened"][i]):
-            log.warning("Žemėlapis: langelis neatsivertė – stabdoma.")
-            want_html()
-            return ERROR_RETRY_MIN * 60
-        data = (answer or {}).get("data") or {}
-        if data and data.get("status") not in (1, None):
-            log.warning("Žemėlapis: žaidimas atsakė „%s“ – stabdoma.", data.get("message") or data.get("code"))
-            want_html()
-            break
-        # Deimantai: jei jų sumažėjo – iškart stabdoma ir renginys išjungiamas
-        credits_now = (data.get("lady_stats") or {}).get("credits", after["credits"])
-        if credits_start is not None and credits_now is not None and credits_now < credits_start:
-            log.warning("Žemėlapis: SUMAŽĖJO DEIMANTŲ (%s → %s)! Renginys išjungiamas.", credits_start, credits_now)
-            notify_problem(MSG_CRASH, err="žemėlapyje sumažėjo deimantų – renginys išjungtas")
-            state["map_daily_emeralds"] = 0
-            save_state()
-            return 12 * 3600
-        zone = ((answer or {}).get("vars") or {}).get("zoneId") or cells.get("zone") or "?"
-        if cells.get("zone") != zone:  # nauja zona – rezultatai iš naujo
-            cells.clear()
-            cells.update({"zone": zone, "hits": [], "miss": []})
-        flips += 1
-        state["map_spent"] = {"day": game_day(), "em": map_spent_today() + price}
-        count("map_emeralds", price, quiet=True)
-        # Kiekvienas langelis duoda ką nors (mados taškų, dolerių, priedų); zonos daiktas – tik jei padidėja x/37
-        rewards = data.get("rewards") or []
-        zone_count = data.get("total_zone_rewards_count") or {}
-        owned = zone_count.get("owned", after["found"])
-        hit = owned is not None and st["found"] is not None and owned > st["found"]
-        r, c = divmod(i, cols)
-        earned, extras = {}, []
-        for rw in rewards:
-            kind = (rw.get("type_name") or rw.get("tooltip") or "").lower()
-            key = next((v for k, v in MAP_REWARD_KEYS.items() if k in kind), None)
-            if key and rw.get("amount") and not rw.get("item"):
-                earned[key] = earned.get(key, 0) + rw["amount"]
-            elif not hit:
-                extras.append(rw.get("tooltip") or rw.get("type_name") or "?")
-        if earned:
-            count_earnings("Žemėlapio langelis", earned, src="map")
-        for x in extras:
-            count("map_boosters", note=x)
-        if hit:
-            found_now += 1
-            cells["hits"].append(i)
-            item = next((rw.get("item") for rw in rewards if rw.get("item")), None) or {}
-            count("map_found", note=f"{r + 1} eil., {c + 1} stulp.: {item.get('name') or item.get('tooltip') or 'drabužis'}"
-                  f" – zonoje {owned}/{zone_count.get('total', 37)}")
-        else:
-            cells["miss"].append(i)
-            count("map_opened", quiet=True)
-        save_state()
-        if owned is not None:
-            after["found"] = owned
-        if data.get("is_zone_completed") or (owned or 0) >= (zone_count.get("total") or 37):
-            count("map_zones")
-            log.info("Žemėlapis: zona baigta – surinkti visi daiktai! 🎉")
-            notify(random.choice(MSG_MAP_ZONE), event="map")
-            cells.clear()
-            save_state()
-            return 120  # kitą zoną – netrukus
-        st = after
-        random_delay()
-        st = page.evaluate(MAP_STATE_JS, SEL_GRID_SQUARE)
-    if flips:
-        log.info("Žemėlapis: atversta %d (rasta %d), zonoje surinkta %s/37 | šiandien išleista %d/%d smaragd.",
-                 flips, found_now, st["found"] if st["found"] is not None else "?", map_spent_today(), limit)
-    elif not st["tries"]:
-        log.info("Žemėlapis: bandymų nėra (kitas po %s), zonoje surinkta %s/37.", st["timer"] or "?",
-                 st["found"] if st["found"] is not None else "?")
-    # kitas kartas: kol susikaups ~4 bandymai (bet ne 5 – tada atsistatymas sustotų)
-    nxt = parse_timer(st["timer"]) or MAP_TRY_SEC
-    return max(300, nxt + 3 * MAP_TRY_SEC)
-
-
-# ----------------------------------------------------------------------------
-# Soliteris: kortą nuo stalo galima paimti, jei ji 1 aukštesnė arba žemesnė už atverstą; K ir A jungiasi
-# (žaidimo užuomina prie K rodo „A arba Q“)
-# ----------------------------------------------------------------------------
-SOL_STATE_JS = """() => {
-    const R = {A: 1, J: 11, Q: 12, K: 13};
-    const rankOf = el => {
-        const t = el.querySelector('.card-type');
-        let r = t ? t.textContent.trim() : '';
-        if (!r) { const m = (el.className || '').match(/\\bcard-(10|[2-9AJQK])\\b/); r = m ? m[1] : ''; }
-        return R[r] || +r || null;
-    };
-    const shown = el => {
-        if (!el.getClientRects().length) return false;
-        const cs = getComputedStyle(el);
-        return cs.visibility !== 'hidden' && +cs.opacity > 0.1;
-    };
-    document.querySelectorAll('[data-ap-target]').forEach(e => e.removeAttribute('data-ap-target'));
-    const cols = [...document.querySelectorAll('.solitaire-table-cards-wrapper .table-cards-column')].map(col =>
-        [...col.querySelectorAll('.solitaire-table-card')].filter(shown)
-            .map(c => ({rank: rankOf(c), gift: !!c.querySelector('.reward-icon')})));
-    const drawnAll = [...document.querySelectorAll('.solitaire-drawn-card')];
-    const d = drawnAll.filter(x => !x.classList.contains('empty-draw')).pop() || drawnAll[0];
-    const deck = document.querySelector('.solitaire-draw-card-regular');
-    const left = deck && deck.querySelector('.cards-left');
-    const price = deck && deck.querySelector('.price-tag');
-    const dtimer = deck && deck.querySelector('.timer b');
-    // Naujo žaidimo mygtukas: imamas matomas mygtukas be jokios kainos (pvz. „Nemokama kaladė“), jei toks yra
-    const priced = b => !!b.querySelector('[class*="credit"], [class*="diamond"], [class*="currency"], [class*="price"]')
-                        || /\\d/.test(b.textContent);
-    const ngBtns = [...document.querySelectorAll('.solitaire-new-game-wrapper button')].filter(b => b.getClientRects().length);
-    ngBtns.forEach(b => b.removeAttribute('data-ap-newgame'));
-    const freeBtn = ngBtns.find(b => !priced(b));
-    if (freeBtn) freeBtn.setAttribute('data-ap-newgame', '1');
-    const btn = freeBtn || ngBtns[0];
-    const timer = document.querySelector('.solitaire-new-game-wrapper .timer b');
-    const zone = document.querySelector('.solitaire-zones-selector-item.current .zone-progress');
-    const zname = document.querySelector('.solitaire-zone-rewards-wrapper.active .solitaire-zone-name');
-    return {
-        cols,
-        drawn: d ? {empty: d.classList.contains('empty-draw'), joker: /joker/.test(d.className),
-                    rank: d.classList.contains('empty-draw') ? null : rankOf(d)} : null,
-        deck: deck ? {left: left ? parseInt(left.textContent) || 0 : 0,
-                      price: price ? parseInt((price.querySelector('.price-amount') || price).textContent) || null : 0,
-                      emeralds: !!(price && price.querySelector('.currency-emeralds'))
-                                && !price.querySelector('[class*="credit"], [class*="diamond"]'),
-                      timer: dtimer && dtimer.getClientRects().length ? dtimer.textContent.trim() : '',
-                      extra: !!deck.querySelector('.buy-extra-pack')} : null,
-        newGame: btn ? {text: btn.textContent.trim(), paid: !freeBtn,
-                        freeText: !!freeBtn && /nemokam/i.test(freeBtn.textContent)} : null,
-        timer: timer && timer.getClientRects().length ? timer.textContent.trim() : '',
-        zone: zone ? zone.textContent.trim() : '', zoneName: zname ? zname.textContent.trim() : '',
-    };
-}"""
-
-SOL_TARGET_JS = """([col, idx]) => {
-    const shown = el => el.getClientRects().length
-        && getComputedStyle(el).visibility !== 'hidden' && +getComputedStyle(el).opacity > 0.1;
-    const c = document.querySelectorAll('.solitaire-table-cards-wrapper .table-cards-column')[col];
-    const cards = c ? [...c.querySelectorAll('.solitaire-table-card')].filter(shown) : [];
-    if (cards[idx]) cards[idx].setAttribute('data-ap-target', '1');
-    return !!cards[idx];
-}"""
-
-
-def sol_wait_change(page, done, path, timeout=8):
-    """
-    Laukia, kol lenta pasikeis taip, kaip tikėtasi (done(būsena) == True). Jei animacija užstrigo (pvz. naršyklės
-    langas sumažintas – tada žaidimo animacijos nevyksta), puslapis perkraunamas ir būsena tikrinama iš serverio.
-    Grąžina naują būseną arba None.
-    """
-    for _ in range(int(timeout / 0.5)):
-        nap(0.5)
-        st = page.evaluate(SOL_STATE_JS)
-        if done(st):
-            return st
-    page.goto(BASE_URL + path, wait_until="domcontentloaded")
-    wait_for(page, ".solitaire-table-cards-wrapper", timeout=15)
-    close_deal_popup(page)
-    for _ in range(10):
-        nap(0.5)
-        st = page.evaluate(SOL_STATE_JS)
-        if done(st):
-            log.info("Soliteris: animacija užstrigo – perkrauta, veiksmas įvyko.")
-            return st
-    return None
-
-
-def sol_zone_switched(before, after):
-    """Ar žaidimas perėjo į kitą zoną (paimta paskutinė zonos dovana → iškart nauja lenta)."""
-    if not after.get("zone"):
-        return False
-    if before.get("zoneName") and after.get("zoneName") and after["zoneName"] != before["zoneName"]:
-        return True
-    return after["zone"] != before.get("zone") and after["zone"].replace(" ", "").startswith("0/")
-
-
-def sol_wait_dealt(page, timeout=15):
-    """Laukia, kol lenta bus išdalyta: kortų ant stalo ir kaladėje skaičius 2 s nesikeičia (iki timeout s)."""
-    prev, same = None, 0
-    for _ in range(int(timeout / 0.5)):
-        nap(0.5)
-        cur = page.evaluate(SOL_STATE_JS)
-        now = (sum(len(c) for c in cur["cols"]), (cur["deck"] or {}).get("left", 0))
-        same = same + 1 if now == prev else 0
-        prev = now
-        if now[0] > 0 and same >= 4:
-            return cur
-    return None
-
-
-SOL_STALL_ALERT_H = 2            # soliteris: pranešti, jei tiek valandų nėra jokios pažangos, nors yra ką daryti
-
-
-def sol_watchdog(st):
-    """
-    Jei lenta, kaladė ir zonos progresas nesikeičia SOL_STALL_ALERT_H valandų, nors yra nemokamas traukimas ar
-    nemokamas naujas žaidimas (t. y. robotas turėtų galėti ką nors daryti) – vieną kartą pažymima Discord'e.
-    """
-    deck = st["deck"] or {}
-    sig = f'{sol_board_key(st["cols"])}#{deck.get("left", 0)}#{st["zone"]}'
-    now = time.time()
-    prog = state.get("sol_progress") or {}
-    if prog.get("sig") != sig:
-        state["sol_progress"] = {"sig": sig, "ts": now}
-        save_state()
-        return
-    ng = st["newGame"] or {}
-    can_act = (deck.get("left", 0) > 0 and deck.get("price") == 0) or \
-              (ng and not ng.get("paid") and (ng.get("freeText") or not parse_timer(st["timer"])))
-    if can_act and now - prog.get("ts", now) >= SOL_STALL_ALERT_H * 3600 and not prog.get("alerted"):
-        prog["alerted"] = True
-        state["sol_progress"] = prog
-        save_state()
-        msg = (f"Soliteris jau {SOL_STALL_ALERT_H} val. nejuda, nors yra ką daryti (nemokamas traukimas ar naujas "
-               f"žaidimas) – gal užstrigo? Zona {st['zone'] or '?'}, kaladėje {deck.get('left', 0)}.")
-        log.warning(msg)
-        want_html()
-        notify("🃏 " + msg, ping=True)
-
-
-def sol_rank(rank):
-    return {1: "A", 11: "J", 12: "Q", 13: "K"}.get(rank, str(rank) if rank else "?")
-
-
-def sol_unreached(cols):
-    """Kiek dovanų dar nesurinkta: dovana gaunama tik paėmus jos kortą (atidengti nepakanka)."""
-    return sum(1 for col in cols for c in col if c["gift"])
-
-
-def sol_best_seq(cols, top, limit=None):
-    """
-    Geriausia grandinė kortų, kurias galima paimti iš eilės nuo atverstos kortos top (None – džokeris, tinka bet kuri).
-    Perrenka visas galimas ėjimų sekas (ne atsitiktinai): pirmiausia – kuo daugiau paimtų dovanų kortų, tada – atidengtų
-    (kad kitą kartą jas būtų galima paimti), tada – kuo ilgesnė grandinė, tada – kortos iš stulpelių su dovanomis,
-    tada – iš ilgesnių stulpelių. Grąžina stulpelių numerių sąrašą (kuria tvarka imti).
-    """
-    ranks = [[c["rank"] for c in col] for col in cols]
-    gifts = [[bool(c["gift"]) for c in col] for col in cols]
-    gift_col = [any(g) for g in gifts]
-    lens = [len(col) for col in ranks]  # kiek kortų dar liko kiekviename stulpelyje
-    memo = {}  # ta pati padėtis (stulpelių ilgiai + atversta korta) skaičiuojama tik kartą – kitaip gali užtrukti valandas
-    budget = [SOL_SEARCH_LIMIT if limit is None else limit]
-
-    def dfs(top):
-        key = (tuple(lens), top)
-        if key in memo:
-            return memo[key]
-        if budget[0] <= 0:  # labai sudėtinga lenta – toliau nebeieškoma, imama geriausia jau rasta grandinė
-            return (0, 0, 0, 0, 0), []
-        budget[0] -= 1
-        best = ((0, 0, 0, 0, 0), [])  # (paimtos dovanos, atidengtos dovanos, ilgis, kortos iš dovanų stulpelių, stulpelių ilgis)
-        for c, n in enumerate(lens):
-            card = ranks[c][n - 1] if n else None
-            if card and (top is None or abs(card - top) in (1, 12)):
-                g = gifts[c][n - 1]
-                exposed = n > 1 and gifts[c][n - 2]  # atidengta dovanos korta (dar reikės ją paimti)
-                lens[c] -= 1
-                (rg, rx, rn, rgc, rd), seq = dfs(card)
-                lens[c] += 1
-                score = (rg + g, rx + exposed, rn + 1, rgc + gift_col[c], rd + n)
-                if score > best[0]:
-                    best = (score, [c] + seq)
-        memo[key] = best
-        return best
-
-    return dfs(top)[1]
-
-
-SOL_PACKS_JS = """() => [...document.querySelectorAll('.solitaire-event-popup .single-option')]
-    .filter(li => li.getClientRects().length > 0).map((li, i) => {
-        const amt = li.querySelector('.value-amount');
-        const pr = li.querySelector('.option-button .price-wrapper') || li.querySelector('.option-price');
-        const em = pr && pr.querySelector('.icon-currency-emeralds');
-        const bad = li.querySelector('[class*="diamond"], [class*="credit"]');
-        const btn = li.querySelector('button');
-        if (btn) btn.setAttribute('data-ap-pack', String(i));
-        return {i, cards: parseInt(amt ? amt.textContent : '') || 0, price: em ? parseInt(em.textContent) || 0 : 0,
-                ok: !!em && !bad && !!btn, text: (li.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60)};
-    })"""
-SOL_NEWGAME_CONFIRM_JS = """() => {
-    // Patvirtinimas „Ar tikrai nori pradėti naują žaidimą, nebaigusi šio?“ – spaudžiamas „Ok“, jei nėra jokios kainos.
-    // Puslapyje būna keli #popupMessage (vienas paslėptas), todėl ieškoma tarp matomų.
-    const vis = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
-    const msgs = [...document.querySelectorAll('[id="popupMessage"], .popup-content')].filter(vis)
-        .filter(m => /naują\\s+žaidimą/i.test((m.textContent || '').replace(/\\u00a0/g, ' ')));
-    for (const m of msgs) {
-        const wrap = m.closest('.popup-wrapper') || m.parentElement.parentElement;
-        if (wrap.querySelector('[class*="diamond"], [class*="credit"], [class*="price"]')) continue;
-        const ok = [...wrap.querySelectorAll('button')].filter(vis).find(b => /^ok$/i.test((b.textContent || '').trim()));
-        if (ok) {
-            document.querySelectorAll('[data-ap-confirm]').forEach(e => e.removeAttribute('data-ap-confirm'));
-            ok.setAttribute('data-ap-confirm', '1');
-            return true;
-        }
-    }
-    return false;
-}"""
-SOL_PACKS_DEFAULT = [{"cards": 5, "price": 15}, {"cards": 10, "price": 25}]  # pagal žaidimą (įvertinimui pranešime)
-
-
-def sol_estimate(cols, top, k, rollouts=SOL_ROLLOUTS):
-    """
-    Simuliacija: kiek vidutiniškai dovanų dar būtų pasiekta, ištraukus k atsitiktinių kortų ir žaidžiant kaip robotas.
-    Grąžina (vidutiniškai dovanų, tikimybė pasiekti bent vieną).
-    """
-    start = sol_unreached(cols)
-    total = hit = 0
-    for _ in range(rollouts):
-        cs = [[dict(c) for c in col] for col in cols]
-        t = top
-        for _ in range(k):
-            t = random.randint(1, 13)
-            for c in sol_best_seq(cs, t):
-                t = cs[c].pop()["rank"]
-        got = start - sol_unreached(cs)
-        total += got
-        hit += got > 0
-    return total / rollouts, hit / rollouts
-
-
-def sol_spent_today():
-    st = state.get("sol_spent")
-    return st["em"] if isinstance(st, dict) and st.get("day") == game_day() else 0
-
-
-def sol_spend(amount):
-    state["sol_spent"] = {"day": game_day(), "em": sol_spent_today() + amount}
-    save_state()
-    count("sol_emeralds", amount, quiet=True)
-
-
-def sol_daily_limit():
-    v = state.get("sol_daily_emeralds", SOL_DAILY_EMERALDS)
-    return v if isinstance(v, int) and v >= 0 else SOL_DAILY_EMERALDS
-
-
-def sol_can_spend(amount):
-    if not reserve_allows(amount, "Soliteris"):
-        return False
-    if sol_spent_today() + amount > sol_daily_limit():
-        if state.get("sol_cap_day") != game_day():
-            state["sol_cap_day"] = game_day()
-            log.info("Soliteris: šiandien jau išleista %d smaragdų – pasiektas paros saugiklis (%d).",
-                     sol_spent_today(), sol_daily_limit())
-        return False
-    return True
-
-
-def sol_board_key(cols):
-    return "|".join(",".join(str(c["rank"]) for c in col) for col in cols)
-
-
-def sol_paid_draw_needed(st):
-    """
-    Profilis „smaragdai“: ar dabar verta pirkti traukimą. Skaičiuojama, kiek kortų spėtų ištraukti nemokamai iki
-    kito nemokamo žaidimo; jei kaladėje kortų daugiau – likusios perkamos (po vieną, kai nemokamo traukimo nėra).
-    """
-    deck = st["deck"] or {}
-    ng_wait = parse_timer(st["timer"])
-    if not ng_wait:
-        return True  # nemokamas žaidimas jau laukia – nemokamų traukimų laukti nebėra kada
-    free_wait = parse_timer(deck.get("timer")) or SOL_FREE_DRAW_MIN * 60
-    free_possible = 0 if ng_wait < free_wait else 1 + int((ng_wait - free_wait) // (SOL_FREE_DRAW_MIN * 60))
-    return deck.get("left", 0) > free_possible
-
-
-def sol_open_packs(page, quiet=False):
-    """
-    Atidaro papildomų kortų pasirinkimą ir grąžina variantus. Bandoma keliais būdais (užvesti pelę ant kaladės,
-    ant „Pirkti papildomų kortų“, tikras paspaudimas, JS paspaudimas). Nepavykus – puslapis išsaugomas.
-    """
-    ways = [("užvesta ant kaladės", lambda: page.hover(".solitaire-draw-card-regular", timeout=3000)),
-            ("užvesta ant „Pirkti“", lambda: page.hover(".buy-extra-pack", timeout=3000)),
-            ("paspausta „Pirkti“", lambda: page.click(".buy-extra-pack", timeout=3000)),
-            ("paspausta kaladė", lambda: page.click(".solitaire-draw-card-regular-deck", timeout=3000)),
-            ("JS paspaudimas", lambda: click(page, ".buy-extra-pack")),
-            ("paspausta tuščia kaladė", lambda: page.click(".solitaire-draw-card-regular", timeout=3000))]
-    for name, act in ways:
-        try:
-            act()
-        except Exception:
-            continue
-        for _ in range(8):
-            nap(0.4)
-            packs = page.evaluate(SOL_PACKS_JS)
-            if packs:
-                log.info("Soliteris: papildomų kortų pasirinkimas atidarytas (%s).", name)
-                return packs
-    if quiet:
-        return []
-    path = save_debug_html(page, "soliteris-paketai")
-    log.info("Soliteris: papildomų kortų pasirinkimo atidaryti nepavyko%s.", f" – išsaugota {path.name}" if path else "")
-    return []
-
-
-def sol_buy_pack(page, st, pk, why):
-    """Paspaudžia paketo „Pirkti“ ir patikrina, kad kortų kaladėje padaugėjo."""
-    before = (st["deck"] or {}).get("left", 0)
-    log.info("Soliteris: perku %d kortų už %d smaragd. (%s).", pk["cards"], pk["price"], why)
-    click(page, f'[data-ap-pack="{pk["i"]}"]')
-    nap(2)
-    for _ in range(2):
-        left = (page.evaluate(SOL_STATE_JS)["deck"] or {}).get("left", 0)
-        if left > before:
-            sol_spend(pk["price"])
-            count("sol_packs")
-            return pk["price"], "nupirkta"
-        if page.evaluate(CARD_CONFIRM_JS):  # patvirtinimas be smaragdų / deimantų ženklo
-            click(page, "[data-ap-confirm]")
-            nap(2)
-    state.pop("sol_commit", None)
-    save_state()
-    log.warning("Soliteris: papildomų kortų nupirkti nepavyko (kortų nepadaugėjo) – stabdoma.")
-    return 0, "nepavyko"
-
-
-def sol_out_of_cards(page, st, prof, probe=False):
-    """
-    Kaladė tuščia, ėjimų nėra, dovanos nepasiektos. Profilis „pirkti“ – įvertina papildomų kortų paketus ir perka
-    geriausią, jei viena dovana vidutiniškai kainuoja ne daugiau nei gift_value; kitaip – praneša žaidėjai.
-    Grąžina (išleista smaragdų, sprendimas): "nupirkta", "neverta", "nepavyko", "pranesta".
-    """
-    cols, top = st["cols"], (st["drawn"] or {}).get("rank")
-    key = sol_board_key(cols)
-    packs = SOL_PACKS_DEFAULT
-    real = []
-    if prof["packs"] == "pirkti" or probe:
-        offered = sol_open_packs(page, quiet=probe)
-        real = [x for x in offered if x["ok"] and x["cards"] > 0 and x["price"] > 0]
-        for x in offered:
-            if x not in real:
-                log.info("Soliteris: pasirinkime yra ir „%s“ – nepirksiu (ne už smaragdus arba be mygtuko).", x["text"])
-        if probe and not real:
-            page.keyboard.press("Escape")
-            return 0, "nera"
-        if real:
-            log.info("Soliteris: siūloma papildomų kortų: %s.",
-                     ", ".join(f"{x['cards']} už {x['price']} smaragd." for x in real))
-        packs = real or SOL_PACKS_DEFAULT
-    # anksčiau nuspręsta pirkti abu paketus – antrasis perkamas nebesvarstant
-    commit = state.get("sol_commit")
-    if commit and (commit.get("zone") != st.get("zoneName") or time.time() - commit.get("ts", 0) > 6 * 3600):
-        commit = None
-        state.pop("sol_commit", None)
-        save_state()
-    if commit and prof["packs"] == "pirkti":
-        second = next((x for x in real if x["cards"] == commit["cards"]), None)
-        state.pop("sol_commit", None)
-        save_state()
-        if second and sol_can_spend(second["price"]):
-            return sol_buy_pack(page, st, second, f"antras paketas – iš anksto nuspręsta pirkti abu ({commit['why']})")
-    if len(packs) >= 2:  # abu paketai kartu: pirmiau didesnis, paskui (nebesvarstant) – mažesnis
-        big, small = sorted(packs, key=lambda x: -x["cards"])[:2]
-        packs = packs + [{"cards": big["cards"] + small["cards"], "price": big["price"] + small["price"],
-                          "combo": (big, small), "i": big.get("i")}]
-    rated = []
-    for pk in packs:
-        exp, chance = sol_estimate(cols, top, pk["cards"])
-        rated.append(dict(pk, exp=exp, chance=chance, per_gift=(pk["price"] / exp) if exp else None))
-    summary = "; ".join(f"{'abu: ' if x.get('combo') else ''}{x['cards']} k. už {x['price']} – bent viena dovana ~{x['chance']:.0%}"
-                        + (f", ~{x['per_gift']:.0f} smaragd. už dovaną" if x["per_gift"] and x["chance"] >= 0.01 else "")
-                        for x in rated)
-    if prof["packs"] == "pirkti":
-        good = [x for x in rated if x["per_gift"] and x["per_gift"] <= prof["gift_value"] and sol_can_spend(x["price"])]
-        if not good:
-            log.info("Soliteris: papildomų kortų pirkti neverta (riba %d smaragd. už dovaną): %s.",
-                     prof["gift_value"], summary)
-            page.keyboard.press("Escape")
-            return 0, "neverta"
-        if not real:
-            log.info("Soliteris: pirkti būtų verta (%s), bet pasirinkimo atidaryti nepavyko.", summary)
-            return 0, "nepavyko"
-        if good:
-            pk = min(good, key=lambda x: x["per_gift"])
-            if pk.get("combo"):
-                big, small = pk["combo"]
-                state["sol_commit"] = {"cards": small["cards"], "zone": st.get("zoneName"), "ts": time.time(),
-                                       "why": f"{pk['cards']} k. už {pk['price']}, ~{pk['per_gift']:.0f} smaragd. už dovaną"}
-                save_state()
-                return sol_buy_pack(page, st, big, f"pirmas iš dviejų – paskui dar {small['cards']} už {small['price']}; {summary}")
-            return sol_buy_pack(page, st, pk, summary)
-    if state.get("sol_alerted") != key:
-        state["sol_alerted"] = key
-        save_state()
-        msg = (f"Soliteris: kaladė baigėsi, dovanų nesurinkta {sol_unreached(cols)} – spręsk pati. "
-               f"Papildomos kortos: {summary}.")
-        log.warning(msg)
-        notify("🃏 " + msg, ping=True)
-    return 0, "pranesta"
-
-
-def solitaire_task(page, path):
-    """
-    Soliteris. Ima kortas nuo stalo (perrenka visas ėjimų sekas: dovanos, tada ilgiausia grandinė), tada traukia iš
-    kaladės pagal profilį (komanda „soliteris“). Kaladei baigusis, kol dovanos nesurinktos, praneša arba perka
-    papildomų kortų (jei verta). Naują žaidimą pradeda tik nemokamai ir tik kai visos dovanos pasiektos.
-    Deimantų niekada neleidžia: džokerio ir mokamo „Naujas žaidimas“ nespaudžia; moka tik smaragdais.
-    """
-    prof = sol_profile()
-    open_page(page, path, quiet=True)
-    if not wait_for(page, ".solitaire-table-cards-wrapper, .solitaire-new-game-wrapper", timeout=15):
-        log.info("Soliterio lenta nepasirodė – bandysiu po valandos.")
-        return 3600
-    taken = gifts = draws = spent = 0
-    new_game_tried = False
-    probed = False  # papildomų kortų pasirinkimas jau bandytas atidaryti be „Pirkti“ mygtuko
-    stuck_ok = False  # kaladė tuščia, o papildomų kortų pirkti neverta / nepavyksta – galima naujas žaidimas
-    st0 = page.evaluate(SOL_STATE_JS)
-    d0 = (st0["drawn"] or {}).get("rank")
-    head = f"atversta {sol_rank(d0)}" if d0 else "pradžia"
-    chain = []
-
-    def flush(extra=""):
-        nonlocal chain, head
-        if chain or extra or head.startswith(("ištraukta", "nupirkta", "naujas")):
-            cur = page.evaluate(SOL_STATE_JS)
-            log.info("Soliteris: %s → %s | ant stalo %d (dovanų liko %d), kaladėje %d%s", head or "toliau",
-                     ", ".join(chain) or "ėjimų nėra", sum(len(c) for c in cur["cols"]), sol_unreached(cur["cols"]),
-                     (cur["deck"] or {}).get("left", 0), extra)
-        chain = []
-        head = ""
-
-    for _ in range(SOL_MAX_STEPS):
-        st = page.evaluate(SOL_STATE_JS)
-        cols, drawn, deck = st["cols"], st["drawn"] or {}, st["deck"] or {}
-        on_table = sum(len(c) for c in cols)
-        gifts_left = sol_unreached(cols)
-        top = None if drawn.get("joker") else drawn.get("rank")
-        can_play = on_table and not drawn.get("empty") and (top or drawn.get("joker"))
-        seq = sol_best_seq(cols, top) if can_play else []
-        if seq:
-            c = seq[0]
-            card = cols[c][-1]
-            page.evaluate(SOL_TARGET_JS, [c, len(cols[c]) - 1])
-            click(page, "[data-ap-target]")
-            after = sol_wait_change(page, lambda a: ((a["drawn"] or {}).get("rank") == card["rank"]
-                                    and sum(len(x) for x in a["cols"]) < on_table)
-                                    or sol_zone_switched(st, a), path)
-            if after is None:
-                log.warning("Soliteris: korta nepaimta (gal kitaip išdėstyta?) – stabdoma.")
-                return 3600
-            if sol_zone_switched(st, after):
-                # paimta paskutinė zonos dovana – zona baigta, žaidimas iškart išdalijo naują lentą kitoje zonoje
-                taken += 1
-                count("sol_cards", quiet=True)
-                if card["gift"]:
-                    gifts += 1
-                    count("sol_gifts")
-                chain.append(sol_rank(card["rank"]) + (" (paimta dovana!)" if card["gift"] else ""))
-                flush()
-                log.info("Soliteris: zona „%s“ baigta! Nauja zona „%s“ %s – nauja lenta.",
-                         st["zoneName"] or "?", after["zoneName"], after["zone"])
-                notify(f"🃏 Soliteris: zona „{st['zoneName'] or '?'}“ baigta, pradėta „{after['zoneName']}“.")
-                head = "naujas žaidimas (nauja zona)"
-                # nauja lenta dalijama su animacija (jos metu kaladė nereaguoja) – perkraunama ir laukiama, kol nusistovės
-                nap(3)
-                page.goto(BASE_URL + path, wait_until="domcontentloaded")
-                wait_for(page, ".solitaire-table-cards-wrapper", timeout=15)
-                close_deal_popup(page)
-                sol_wait_dealt(page)
-                random_delay()
-                continue
-            taken += 1
-            count("sol_cards", quiet=True)
-            label = sol_rank(card["rank"])
-            rest = after["cols"][c] if c < len(after["cols"]) else []
-            if card["gift"]:  # paimta dovanos korta – dovana gauta
-                gifts += 1
-                label += " (paimta dovana!)"
-                count("sol_gifts")
-            elif rest and rest[-1]["gift"]:
-                label += " (atidengta dovana)"
-            chain.append(label)
-            random_delay()
-            continue
-        if on_table and gifts_left and deck.get("left", 0) > 0:
-            price = deck.get("price")
-            paid_ok = (prof["draws"] == "smaragdai" and price and deck.get("emeralds")
-                       and price <= SOL_DRAW_MAX_PRICE and sol_paid_draw_needed(st) and sol_can_spend(price))
-            if price == 0 or paid_ok:
-                flush()
-                click(page, ".solitaire-draw-card-regular")
-                after = sol_wait_change(page, lambda a: (a["deck"] or {}).get("left", 0) < deck["left"], path)
-                if after is None:  # dar vienas bandymas – po perkrovimo lenta jau tikrai ramioje būsenoje
-                    sol_wait_dealt(page)
-                    click(page, ".solitaire-draw-card-regular")
-                    after = sol_wait_change(page, lambda a: (a["deck"] or {}).get("left", 0) < deck["left"], path)
-                if after is None:
-                    log.warning("Soliteris: kortos iš kaladės ištraukti nepavyko – stabdoma.")
-                    return 3600
-                draws += 1
-                count("sol_draws", quiet=True)
-                if price:
-                    spent += price
-                    sol_spend(price)
-                head = f"ištraukta {sol_rank((after['drawn'] or {}).get('rank'))} ({f'už {price} smaragd.' if price else 'nemokamai'})"
-                random_delay()
-                continue
-            flush()
-            if price and prof["draws"] == "smaragdai" and not sol_paid_draw_needed(st):
-                log.info("Soliteris: likusias %d kortas spėsiu ištraukti nemokamai iki naujo žaidimo – nepirksiu.",
-                         deck.get("left", 0))
-            break  # laukiama nemokamo traukimo
-        probe = (not deck.get("extra") and not deck.get("left") and on_table and gifts_left and not stuck_ok
-                 and not probed)
-        if on_table and gifts_left and (deck.get("extra") or probe) and not stuck_ok:
-            flush()
-            probed = probed or probe
-            # mygtuko „Pirkti papildomų kortų“ nėra (pvz. vienas paketas jau nupirktas) – vis tiek bandoma atidaryti
-            # pasirinkimą: žaidimas gali leisti nusipirkti ir kitą paketą
-            bought, decision = sol_out_of_cards(page, st, prof, probe=probe)
-            if decision == "nera":
-                continue
-            if bought:
-                spent += bought
-                head = f"nupirkta kortų už {bought} smaragd."
-                continue
-            if decision in ("neverta", "nepavyko"):
-                stuck_ok = True  # toliau – naujas žaidimas, jei jis nemokamas
-                continue
-            break
-        if on_table and gifts_left and not deck.get("left") and not deck.get("extra") and not stuck_ok:
-            # „Nebėra kortų!“ ir papildomų kortų nupirkti nebegalima – šis žaidimas baigtas
-            flush()
-            log.info("Soliteris: kortų nebėra, papildomų nupirkti nebegalima – žaidimas baigtas.")
-            stuck_ok = True
-            continue
-        # Naujas žaidimas – tik nemokamas ir kai: visos dovanos pasiektos, stalas tuščias arba kaladė baigėsi,
-        # o papildomų kortų pirkti neverta (ar nepavyksta).
-        ng = st["newGame"] or {}
-        if ((not on_table or not gifts_left or stuck_ok) and ng and not ng.get("paid")
-                and (ng.get("freeText") or not parse_timer(st["timer"]))):
-            if new_game_tried:
-                break  # tik vienas bandymas per kartą
-            new_game_tried = True
-            flush()
-            why = "visos dovanos surinktos" if not gifts_left or not on_table else "kaladė baigėsi, pirkti neverta"
-            log.info("Soliteris: %s – pradedamas nemokamas naujas žaidimas („%s“).", why, ng.get("text"))
-            old_key = sol_board_key(cols)
-            click(page, "[data-ap-newgame]")
-            started = confirmed = False
-            for _ in range(16):  # iki 8 s: patvirtinimas („Ar tikrai…?“ → Ok) ir naujos lentos laukimas
-                nap(0.5)
-                if not confirmed and page.evaluate(SOL_NEWGAME_CONFIRM_JS):
-                    confirmed = True
-                    click(page, "[data-ap-confirm]")
-                    nap(1)
-                    if page.evaluate(SOL_NEWGAME_CONFIRM_JS):  # langas neužsidarė – tikras pelės paspaudimas
-                        try:
-                            page.click("[data-ap-confirm]", timeout=2000)
-                        except PlaywrightError:
-                            pass
-                    log.info("Soliteris: patvirtinta „Ar tikrai nori pradėti naują žaidimą?“ – Ok.")
-                if sol_board_key(page.evaluate(SOL_STATE_JS)["cols"]) != old_key:
-                    started = True
-                    break
-            if started:
-                # nauja lenta išdalijama su animacija – laukiama, kol kortų skaičius nusistovės (iki 10 s)
-                old_left, old_n, same = deck.get("left", 0), on_table, 0
-                prev = None
-                for _ in range(24):
-                    nap(0.5)
-                    cur = page.evaluate(SOL_STATE_JS)
-                    now = (sum(len(c) for c in cur["cols"]), (cur["deck"] or {}).get("left", 0))
-                    same = same + 1 if now == prev else 0
-                    prev = now
-                    if now[0] > 0 and (now[1] != old_left or now[0] > old_n) and same >= 3:
-                        break  # 1,5 s niekas nesikeičia – lenta išdalyta
-            if not started:
-                log.warning("Soliteris: naujas žaidimas neprasidėjo%s – stabdoma.",
-                            "" if confirmed else " (patvirtinimo lango nerasta)")
-                break
-            state.pop("sol_commit", None)
-            count("sol_games")
-            stuck_ok = False
-            head = "naujas žaidimas"
-            continue
-        break
-    flush()
-    st = page.evaluate(SOL_STATE_JS)
-    deck = st["deck"] or {}
-    left_cards = sum(len(c) for c in st["cols"])
-    left_gifts = sol_unreached(st["cols"])
-    log.info("Soliteris: paimta %d kortų, ištraukta %d%s, dovanų %d | ant stalo liko %d (nesurinktų dovanų %d), kaladėje %d%s",
-             taken, draws, f" (išleista {spent} smaragd.)" if spent else "", gifts, left_cards, left_gifts,
-             deck.get("left", 0), f" | zona „{st['zoneName']}“ {st['zone']}" if st["zone"] else "")
-    if st["zone"] and state.get("sol_zone") != st["zoneName"]:
-        state["sol_zone"] = st["zoneName"]
-        save_state()
-    sol_watchdog(st)
-    if left_cards and left_gifts:
-        if deck.get("left"):
-            wait = parse_timer(deck.get("timer"))
-            if wait:
-                log.info("Soliteris: nemokamas traukimas po %s", fmt_duration(wait))
-                return wait + 20
-            return SOL_FREE_DRAW_MIN * 60
-        wait = parse_timer(st["timer"])
-        if wait:
-            log.info("Soliteris: kaladė tuščia, dovanų nesurinkta %d – nemokamas naujas žaidimas po %s",
-                     left_gifts, fmt_duration(wait))
-            return min(wait + COOLDOWN_BUFFER_SEC, 3600)
-        log.info("Soliteris: kaladė tuščia, dovanų nesurinkta %d – tikrinsiu po valandos.", left_gifts)
-        return 3600  # gal žaidėja nupirks kortų pati
-    wait = parse_timer(st["timer"])
-    if wait:
-        log.info("Soliteris: visos dovanos surinktos, nemokamas naujas žaidimas po %s", fmt_duration(wait))
-        return wait + COOLDOWN_BUFFER_SEC
-    return 3600
-
-
-# ----------------------------------------------------------------------------
-# Mados mašina (machine.php): sukama, o iškritę skaičiai pažymimi lentoje
-# ----------------------------------------------------------------------------
-MM_MODE_TEXT = {"nemokamai": "tik nemokami sukimai", "doleriai": "nemokami ir už dolerius",
-                "energija": "nemokami, už dolerius ir už arenos energiją"}
-MM_ALLOWED = {"nemokamai": {"free"}, "doleriai": {"free", "dollars"}, "energija": {"free", "dollars", "energy"}}
-MM_DAILY_DOLLARS = 30000         # mados mašina: ne daugiau tiek dolerių per parą sukimams (keičiama „mmlimitas <N>“; 0 – tik nemokami)
-MM_MAX_SPINS = 12                # saugiklis – daugiausiai tiek sukimų per kartą
-MM_ENERGY_CHANCE = 0.6           # režimuose be energijos: vienas sukimas už energiją, jei tikimybė užbaigti liniją tokia ar didesnė
-
-# 13 linijų (kaip „Kaip žaisti“): 5 eilutės, 5 stulpeliai, 2 įstrižainės, 4 kampai. Langeliai 0–24 (eilutė*5 + stulpelis).
-MM_LINES = ([[r * 5 + c for c in range(5)] for r in range(5)] + [[r * 5 + c for r in range(5)] for c in range(5)]
-            + [[0, 6, 12, 18, 24], [4, 8, 12, 16, 20], [0, 4, 20, 24]])
-
-MM_STATE_JS = """() => {
-    const vis = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden'
-                     && getComputedStyle(e).display !== 'none';
-    const holder = document.querySelector('#randomNumbersHolder');
-    let nums = [];
-    try { nums = JSON.parse(holder ? holder.dataset.numbers || '[]' : '[]').map(Number); } catch (x) {}
-    const cells = [...document.querySelectorAll('.user-numbers > li')].map((li, i) => ({
-        i, id: li.id, n: +li.dataset.number || 0,
-        marked: li.classList.contains('correct-num'),
-        can: li.hasAttribute('onclick'),
-        active: li.classList.contains('active'),
-        blink: li.classList.contains('hit-blink')}));
-    const box = document.querySelector('.act-btn-holder');
-    const boxCls = box ? box.className : '';
-    document.querySelectorAll('[data-ap-spin]').forEach(a => a.removeAttribute('data-ap-spin'));
-    const spins = [...document.querySelectorAll('.act-btn-holder a')].filter(vis).map((a, i) => {
-        const cls = a.className, price = a.querySelector('.price');
-        let kind;
-        if (/diamond|credit/i.test(cls + a.innerHTML)) kind = 'diamonds';
-        else if (/\\bmoney\\b|dollar/i.test(cls)) kind = 'dollars';
-        else if (/\\benergy\\b/.test(cls)) kind = 'energy';
-        else if (/btn-free/.test(cls)) kind = /\\bfree\\b/.test(boxCls) ? 'free' : 'used';
-        else kind = 'unknown';
-        a.setAttribute('data-ap-spin', String(i));
-        return {i, kind, inactive: /\\binactive\\b/.test(cls), onclick: a.getAttribute('onclick') || '',
-                price: price ? parseInt(price.textContent.replace(/[^\\d]/g, '')) || 0 : 0,
-                counter: parseInt(((a.querySelector('.counter') || {}).textContent || '').trim()) || 0,
-                text: (a.textContent || '').trim().replace(/\\s+/g, ' ')};
-    });
-    const ng = document.querySelector('.ng-holder a.new-game');
-    const lines = [...document.querySelectorAll('#machineGameLines li')].map(li => li.classList.contains('current'));
-    return {nums, cells, spins, boxCls, sig: holder ? holder.dataset.numbers || '' : '', lines,
-            newGame: ng && vis(ng) ? {inactive: /\\binactive\\b/.test(ng.className),
-                free: !ng.querySelector('.price, img[src*="diamond"], [class*="diamond"], [class*="credit"]')} : null,
-            diamonds: (document.querySelector('#player-credits') || {}).textContent || ''};
-}"""
-
-
-def mm_cell_value(marked, cell):
-    """Kiek vertas langelis: kuo daugiau jau pažymėta jo nebaigtose linijose, tuo vertingesnis (užbaigia linijas)."""
-    value = 0
-    for line in MM_LINES:
-        if cell in line:
-            have = sum(1 for x in line if x in marked)
-            if have < len(line):
-                value += 4 ** have
-    return value
-
-
-def mm_line_chance(cells, samples=3000):
-    """Simuliacija: tikimybė, kad vienas sukimas užbaigs bent vieną naują liniją (stulpelyje 15 skaičių + 2 juokdariai)."""
-    marked0 = {c["i"] for c in cells if c["marked"]}
-    nums = {c["i"]: c["n"] for c in cells if not c["marked"]}
-    done0 = sum(all(x in marked0 for x in ln) for ln in MM_LINES)
-    hit = 0
-    for _ in range(samples):
-        marked = set(marked0)
-        jokers = []
-        for col in range(5):
-            r = random.randrange(17)
-            if r == 15:
-                jokers.append(col)       # sidabrinis – tik šiame stulpelyje
-            elif r == 16:
-                jokers.append(None)      # auksinis – bet kur
-            else:
-                n = col * 15 + 1 + r
-                marked |= {i for i, v in nums.items() if v == n and i % 5 == col}
-        for j in sorted(jokers, key=lambda x: x is None):
-            cand = [i for i in range(25) if i not in marked and (j is None or i % 5 == j)]
-            if cand:
-                marked.add(max(cand, key=lambda i: mm_cell_value(marked, i)))
-        if sum(all(x in marked for x in ln) for ln in MM_LINES) > done0:
-            hit += 1
-    return hit / samples
-
-
-def mm_pending(st):
-    """Ką po sukimo reikia pažymėti: iškritę skaičiai lentoje (dar nepažymėti) ir ar iškrito juokdarių."""
-    nums = [n for n in st["nums"] if n]
-    hits = [c for c in st["cells"] if not c["marked"] and c["can"] and c["n"] in nums and c["n"] > 0]
-    return hits, any(n < 0 for n in nums)
-
-
-def mm_resolve(page, wait=12):
-    """
-    Po sukimo: pažymi iškritusius skaičius (privaloma, jokio pasirinkimo), o juokdariams (sidabrinis – bet kuris
-    to stulpelio langelis, auksinis – bet kuris langelis) parenka langelį, kuris labiausiai artina prie linijų.
-    Žaidimas langelius paruošia paspaudimui tik pasibaigus sukimo animacijai, todėl iš pradžių laukiama (iki `wait` s).
-    Grąžina (pažymėta skaičių, panaudota juokdarių).
-    """
-    for _ in range(int(wait / 0.5)):
-        st = page.evaluate(MM_STATE_JS)
-        hits, joker = mm_pending(st)
-        if any(c["active"] and not c["marked"] and c["can"] for c in st["cells"]):
-            break  # langeliai paruošti
-        if not hits and not joker:
-            return 0, 0  # nėra ką žymėti
-        nap(0.5)
-    marked_n = jokers = 0
-    for _ in range(30):
-        st = page.evaluate(MM_STATE_JS)
-        cells = st["cells"]
-        marked = {c["i"] for c in cells if c["marked"]}
-        open_ = [c for c in cells if not c["marked"] and c["can"] and c["active"]]
-        hits = [c for c in open_ if not c["blink"] and c["n"] in st["nums"]]
-        if not open_:
-            # langeliai nepažymėti kaip „active“, bet skaičius iškrito – bandoma spausti tiesiai
-            hits = mm_pending(st)[0]
-            if not hits:
-                break
-            open_ = hits
-        if hits:
-            c = hits[0]
-        else:
-            # juokdarys: renkamas vertingiausias mirksintis langelis (lygiu atveju – esantis daugiausiai linijų)
-            c = max((c for c in open_ if c["blink"]) or open_,
-                    key=lambda c: (mm_cell_value(marked, c["i"]), sum(c["i"] in ln for ln in MM_LINES)))
-        click(page, f'#{c["id"]}')
-        ok = False
-        for _ in range(8):  # iki 4 s laukiama, kol langelis pasižymės
-            nap(0.5)
-            if page.evaluate(MM_STATE_JS)["cells"][c["i"]]["marked"]:
-                ok = True
-                break
-        if not ok:
-            log.info("Mados mašina: langelis %s nepasižymėjo – sustojama.", c["n"] or c["id"])
-            want_html()
-            break
-        if c["blink"] and not hits:
-            jokers += 1
-            log.info("Mados mašina: juokdarys – pažymėtas %s (%d eil., %d stulp.)", c["n"], c["i"] // 5 + 1, c["i"] % 5 + 1)
-        else:
-            log.info("Mados mašina: pažymėtas %s", c["n"])
-        marked_n += 1
-        count("mm_marked", quiet=True)
-        random_delay()
-    return marked_n, jokers
-
-
-def mm_wait_ready(page, timeout=12):
-    """Palaukia, kol sukimo mygtukai vėl aktyvūs (animacija ir pasirinkimai baigti)."""
-    for _ in range(int(timeout / 0.5)):
-        st = page.evaluate(MM_STATE_JS)
-        if not any(c["active"] and not c["marked"] for c in st["cells"]) and not all(x["inactive"] for x in st["spins"]):
-            return st
-        nap(0.5)
-    return page.evaluate(MM_STATE_JS)
-
-
-def mm_spent_today():
-    st = state.get("mm_spent")
-    return st["n"] if isinstance(st, dict) and st.get("day") == game_day() else 0
-
-
-def mm_daily_limit():
-    v = state.get("mm_daily_dollars", MM_DAILY_DOLLARS)
-    return v if isinstance(v, int) and v >= 0 else MM_DAILY_DOLLARS
-
-
-def mm_add_spent(n):
-    state["mm_spent"] = {"day": game_day(), "n": mm_spent_today() + int(n)}
-    save_state()
-
-
-def fashion_machine_task(page):
-    """
-    Mados mašina: suka (pagal nustatymą „mm“: nemokamai / + doleriai / + arenos energija), pažymi iškritusius skaičius,
-    juokdariams parenka geriausią langelį linijoms. Deimantų sukimų ir mokamos naujos lentos niekada nespaudžia;
-    jei deimantų sumažėtų – užduotis išjungiama ir pranešama.
-    """
-    mode = state.get("mm_mode", "nemokamai")
-    allowed = MM_ALLOWED.get(mode, {"free"})
-    open_page(page, "/machine.php", quiet=True)
-    if not wait_for(page, ".act-btn-holder, #randomNumbersHolder", timeout=15):
-        log.info("Mados mašinos puslapis nepasirodė – bandysiu po valandos.")
-        want_html()
-        return 3600
-    st = page.evaluate(MM_STATE_JS)
-    start_diamonds = parse_int(st["diamonds"])
-    lines_before = sum(st["lines"])
-    marked, jokers = mm_resolve(page)  # gal liko nepažymėtų po ankstesnio sukimo
-    spins = spent = 0
-    dead = set()
-    bonus_used = False
-    for _ in range(MM_MAX_SPINS + 3):
-        if spins >= MM_MAX_SPINS:
-            break
-        st = mm_wait_ready(page)
-        usable = [x for x in st["spins"] if x["kind"] in allowed and not x["inactive"] and x["onclick"] not in dead]
-        room = mm_daily_limit() - mm_spent_today()
-        capped = [x for x in usable if x["kind"] == "dollars" and (not x["price"] or x["price"] > room)]
-        if capped:
-            usable = [x for x in usable if x not in capped]
-            if not state.get("mm_cap_logged") == game_day():
-                state["mm_cap_logged"] = game_day()
-                log.info("Mados mašina: dienos dolerių riba (%s/%s) – mokami sukimai šiandien nespaudžiami.",
-                         fmt(mm_spent_today()), fmt(mm_daily_limit()))
-        unknown = [x for x in st["spins"] if x["kind"] == "unknown"]
-        if unknown and not state.get("mm_unknown_seen"):
-            state["mm_unknown_seen"] = True
-            log.warning("Mados mašina: neatpažintas mygtukas „%s“ – nespaudžiamas.", unknown[0]["text"] or unknown[0]["onclick"])
-        if not usable and mode != "energija" and not bonus_used:
-            # vienas sukimas už energiją, jei labai tikėtina užbaigti liniją
-            energy = [x for x in st["spins"] if x["kind"] == "energy" and not x["inactive"] and x["counter"] > 0
-                      and x["onclick"] not in dead]
-            if energy:
-                bonus_used = True
-                chance = mm_line_chance(st["cells"])
-                if chance >= MM_ENERGY_CHANCE:
-                    log.info("Mados mašina: tikimybė užbaigti liniją %d%% – sukama už energiją.", round(chance * 100))
-                    usable = energy
-                elif chance >= 0.3:
-                    log.info("Mados mašina: tikimybė užbaigti liniją %d%% – per maža energijai (reikia %d%%).",
-                             round(chance * 100), round(MM_ENERGY_CHANCE * 100))
-        if not usable:
-            break
-        order = {"free": 0, "dollars": 1, "energy": 2}
-        btn = min(usable, key=lambda x: order.get(x["kind"], 9))
-        before = st["sig"]
-        click(page, f'[data-ap-spin="{btn["i"]}"]')
-        new = None
-        for _ in range(24):  # iki 12 s laukiama naujų skaičių
-            nap(0.5)
-            new = page.evaluate(MM_STATE_JS)
-            if new["sig"] != before:
-                break
-        if not new or new["sig"] == before:
-            log.info("Mados mašina: „%s“ nieko nedavė – bandomas kitas sukimo būdas.", btn["text"] or btn["kind"])
-            dead.add(btn["onclick"])
-            continue
-        nap(3)  # sukimo animacija
-        now_d = parse_int(page.evaluate(MM_STATE_JS)["diamonds"])
-        if start_diamonds is not None and now_d is not None and now_d < start_diamonds:
-            mm_diamond_alarm(start_diamonds, now_d)
-            return 12 * 3600
-        spins += 1
-        if btn["kind"] == "dollars" and btn["price"]:
-            spent += btn["price"]
-            mm_add_spent(btn["price"])
-            count("mm_dollars", btn["price"], quiet=True)
-        shown = [n for n in new["nums"] if n]
-        count("mm_spins", note=f'{ {"free": "nemokamas", "dollars": "už dolerius", "energy": "už energiją"}[btn["kind"]] }: '
-                               + ", ".join("sidabrinis juokdarys" if n == -1 else "auksinis juokdarys" if n == -2 else str(n)
-                                           for n in shown))
-        m, j = mm_resolve(page)
-        marked += m
-        jokers += j
-        random_delay()
-    # patikrinimas po perkrovimo: deimantai neturi būti sumažėję
-    open_page(page, "/machine.php", quiet=True)
-    m, j = mm_resolve(page, wait=4)  # po perkrovimo gal liko nepažymėtų
-    marked += m
-    jokers += j
-    end = page.evaluate(MM_STATE_JS)
-    end_d = parse_int(end["diamonds"])
-    if start_diamonds is not None and end_d is not None and end_d < start_diamonds:
-        mm_diamond_alarm(start_diamonds, end_d)
-        return 12 * 3600
-    lines_now = sum(end["lines"])
-    if lines_now > lines_before:
-        count("mm_lines", lines_now - lines_before)
-    left = sum(1 for c in end["cells"] if not c["marked"])
-    ng = end["newGame"]
-    # nauja lenta – tik nemokama ir tik kai nemokami (ir, jei leista, doleriniai) sukimai išnaudoti
-    spins_left = [x for x in end["spins"] if x["kind"] == "free" or (x["kind"] == "dollars" and "dollars" in allowed
-                                                                      and x["counter"] > 0)]
-    if ng and ng["free"] and not ng["inactive"] and not spins_left:
-        old = [c["n"] for c in end["cells"]]
-        log.info("Mados mašina: sukimai išnaudoti, nauja lenta nemokama – pradedama.")
-        click(page, ".ng-holder a.new-game")
-        changed = confirmed = False
-        for _ in range(16):  # iki 8 s: galimas patvirtinimas („Ar tikrai…?“ → Ok) ir naujos lentos laukimas
-            nap(0.5)
-            if not confirmed and (page.evaluate(SOL_NEWGAME_CONFIRM_JS) or page.evaluate(CARD_CONFIRM_JS)):
-                confirmed = True
-                click(page, "[data-ap-confirm]")
-            if [c["n"] for c in page.evaluate(MM_STATE_JS)["cells"]] != old:
-                changed = True
-                break
-        if changed:
-            count("mm_boards")
-        else:
-            log.warning("Mados mašina: nauja lenta neprasidėjo.")
-    log.info("Mados mašina: sukimų %d%s, pažymėta %d (juokdarių %d), linijų %d/13, nepažymėtų langelių %d (%s).",
-             spins, f" (išleista ${fmt(spent)})" if spent else "", marked, jokers, lines_now, left,
-             MM_MODE_TEXT.get(mode, mode))
-    # nemokami sukimai greičiausiai atsinaujina kartą per parą – grįžtama po paros pradžios (bet ne vėliau nei po 4 val.)
-    return max(60, min(next_reset_ts() - time.time(), 4 * 3600))
-
-
-def mm_diamond_alarm(before, after):
-    """Saugiklis: jei po sukimo sumažėjo deimantų – užduotis išjungiama ir pranešama."""
-    if "mados_masina" in ctl.enabled:
-        ctl.enabled.remove("mados_masina")
-        state["enabled"] = list(ctl.enabled)
-        save_state()
-    msg = (f"Mados mašina: deimantų sumažėjo ({before} → {after})! Užduotis išjungta – "
-           "patikrink, kas nutiko, ir atsiųsk aplanko „klaidos“ failą.")
-    log.warning(msg)
-    want_html()
-    notify("⚠️ " + msg, ping=True)
+from renginiai.zemelapis import (  # noqa: E402,F401
+    MAP_PRICE_SEL, MAP_REWARD_KEYS, MAP_TRIES_SEL, map_spent_today, map_daily_limit, map_choose, map_enter_zone,
+    MAP_HOOK_JS, MAP_STATE_JS, map_next_zone, map_task,
+)
+
+
+from renginiai.soliteris import (  # noqa: E402,F401
+    SOL_STATE_JS, SOL_TARGET_JS, sol_wait_change, sol_zone_switched, sol_wait_dealt, SOL_STALL_ALERT_H,
+    sol_watchdog, sol_rank, sol_unreached, sol_best_seq, SOL_PACKS_JS, SOL_NEWGAME_CONFIRM_JS, SOL_PACKS_DEFAULT,
+    sol_estimate, sol_spent_today, sol_spend, sol_daily_limit, sol_can_spend, sol_board_key, sol_paid_draw_needed,
+    sol_open_packs, sol_buy_pack, sol_out_of_cards, solitaire_task,
+)
+
+
+from renginiai.mados_masina import (  # noqa: E402,F401
+    MM_MODE_TEXT, MM_ALLOWED, MM_DAILY_DOLLARS, MM_MAX_SPINS, MM_ENERGY_CHANCE, MM_LINES, MM_STATE_JS,
+    mm_cell_value, mm_line_chance, mm_pending, mm_resolve, mm_wait_ready, mm_spent_today, mm_daily_limit,
+    mm_add_spent, fashion_machine_task, mm_diamond_alarm,
+)
 
 
 def parse_int(text):
@@ -8996,6 +5616,32 @@ def boost_settings():
             "dollar_reserve": st.get("dollar_reserve", BOOST_DOLLAR_RESERVE)}
 
 
+BOOST_HOLD_MAX_SEC = 4 * 3600    # populiarumo priedų dėl sutaupytos arenos energijos nelaukti ilgiau
+BOOST_SYNC_SEC = 4 * 3600        # jei kitų statų priedai baigsis per tiek – palaukiama, kad visi būtų naudojami kartu
+BOOST_PLAN_STALE_SEC = 3600      # jei suplanuotu laiku priedų panaudoti nepavyko – po tiek arena energijos nebetaupo
+
+
+def boost_hold_sec():
+    """
+    Po kiek sekundžių geriausia panaudoti priedus: kai arenos energija bus maks. − 1, kad kuo daugiau kovų vyktų
+    su priedais. Jei netrukus po to paruošta mašina (jos priedas padvigubina energiją) – kartu su ja. 0 – dabar.
+    """
+    e = header.get("arena") or {}
+    now = time.time()
+    if ("dvikovos" not in ctl.enabled or state.get("league_off_since") or not e.get("max") or e.get("now") is None
+            or (state.get("car") or {}).get("active_until", 0) > now):
+        return 0
+    need = e["max"] - 1 - e["now"]
+    if need <= 0:
+        return 0
+    point = regen_sec("arena")
+    sec = min(e.get("next") or point, point) + (need - 1) * point
+    car = state.get("car") or {}
+    if "masina" in ctl.enabled and CAR_AUTO_ACTIVATE and now + sec < (car.get("ready_at") or 0) <= now + sec + 2 * 3600:
+        sec = car["ready_at"] - now
+    return min(sec, BOOST_HOLD_MAX_SEC)
+
+
 def boost_active_now():
     """Ar dabar veikia bent vienas priedas (pagal robotui žinomus galiojimo laikus)."""
     until = state.get("boost_until") if isinstance(state.get("boost_until"), dict) else {}
@@ -9057,9 +5703,15 @@ def boost_buy_dollars(page, b, settings):
     return True
 
 
-def boosters_task(page):
-    """Kiekvienam statui be veikiančio priedo panaudoja turimą (rezervą paliekant). Grąžina, po kiek sekundžių grįžti."""
+def boosters_task(page, force=False):
+    """
+    Kiekvienam statui be veikiančio priedo panaudoja turimą (rezervą paliekant). Grąžina, po kiek sekundžių grįžti.
+    Kai neveikia nė vienas priedas, pirma sutaupoma arenos energijos (boost_hold_sec) – force=True to nelaukia.
+    """
     settings = boost_settings()
+    plan = state.get("boost_plan_at") or 0
+    if plan > time.time() and not force:
+        return plan - time.time()
     open_page(page, "/welcome.php", quiet=True)
     if not wait_for(page, SEL_FP_OPEN, timeout=15):
         log.warning("Priedai: populiarumo mygtukas nerastas.")
@@ -9081,14 +5733,37 @@ def boosters_task(page):
     until = state.get("boost_until") if isinstance(state.get("boost_until"), dict) else {}
     boosters = page.evaluate(BOOSTERS_JS)
     used = []
+
+    def owned_pick(stat):
+        mine = {boost_kind(b): b for b in boosters if b["stat"] == stat}
+        return mine, next((mine[k] for k in BOOST_ORDER if k in mine and mine[k]["avail"]
+                           and mine[k]["owned"] > settings["reserve"].get(k, 0)), None)
+
+    if not force and not plan and not any(v > 0 for v in active.values()):
+        hold = boost_hold_sec() if any(owned_pick(stat)[1] for stat in BOOST_STATS) else 0
+        if hold > 5 * 60:
+            state["boost_plan_at"] = time.time() + hold
+            save_state()
+            page.keyboard.press("Escape")
+            log.info("Priedai: pirma sutaupoma arenos energijos – bus panaudoti %s.", when(state["boost_plan_at"]))
+            return hold
+    state.pop("boost_plan_at", None)
+    unknown = set(state.get("boost_until_unknown") or ())
+    running = [stat for stat in BOOST_STATS if active.get(stat, 0) > 0]
+    left = [until.get(stat, 0) - time.time() for stat in running if stat not in unknown]
+    if (not force and running and len(left) == len(running) and min(left) > 0 and max(left) <= BOOST_SYNC_SEC
+            and any(owned_pick(stat)[1] for stat in BOOST_STATS if stat not in running)):
+        save_state()
+        page.keyboard.press("Escape")
+        log.info("Priedai: kitų statų priedai baigsis %s – tada visi bus naudojami kartu.", when(time.time() + max(left)))
+        return max(left) + 60
     for stat, name in BOOST_STATS.items():
         if active.get(stat, 0) > 0:
             if until.get(stat, 0) < time.time():
                 until[stat] = time.time() + 3600  # veikia, bet nežinoma iki kada – patikrinti po valandos
+                unknown.add(stat)
             continue
-        mine = {boost_kind(b): b for b in boosters if b["stat"] == stat}
-        pick = next((mine[k] for k in BOOST_ORDER if k in mine and mine[k]["avail"]
-                     and mine[k]["owned"] > settings["reserve"].get(k, 0)), None)
+        mine, pick = owned_pick(stat)
         if not pick and settings["buy"] and "15_4" in mine and boost_buy_dollars(page, mine["15_4"], settings):
             nap(1.5)
             boosters = page.evaluate(BOOSTERS_JS)
@@ -9099,14 +5774,17 @@ def boosters_task(page):
         if not sec:
             continue
         until[stat] = time.time() + sec
+        unknown.discard(stat)
         used.append(f"{name} +{pick['bonus']}% {pick['hours']} val. (liko {pick['owned'] - 1})")
         count("boost_used", quiet=True)
         nap(1)
         random_delay()
-    state["boost_until"] = until
+    state["boost_until"], state["boost_until_unknown"] = until, sorted(unknown)
     save_state()
     if used:
         log.info("Priedai panaudoti: %s.", "; ".join(used))
+        if "dvikovos" in schedule and "dvikovos" in ctl.enabled:
+            schedule["dvikovos"] = time.time()   # sutaupyta energija – į areną dabar
     left = sum(b["owned"] for b in page.evaluate(BOOSTERS_JS))
     if not used and left == 0:
         log.info("Priedai: turimų nebeliko.")
@@ -9135,7 +5813,7 @@ def boost_report():
 def boost_quest(page):
     """Dienos užduotis „Panaudok populiarumo priedą“: tiesiog paleidžiama priedų užduotis."""
     before = (stats.get("total") or {}).get("boost_used", 0)
-    w = boosters_task(page)
+    w = boosters_task(page, force=True)
     schedule["priedai"] = time.time() + w
     return (stats.get("total") or {}).get("boost_used", 0) > before
 
@@ -9251,6 +5929,9 @@ def car_inspect(page, idx, key):
                 log.info("Mašinos %s priedas aktyvuotas (%d val.) – arena kovoja dabar, visa sutaupyta energija.", key, hours)
                 if "dvikovos" in schedule:
                     schedule["dvikovos"] = now
+                if state.get("boost_plan_at"):  # populiarumo priedai – kartu su mašinos priedu, nebelaukiant
+                    state["boost_plan_at"] = now
+                    schedule["priedai"] = now
                 return {"ready": False, "ready_at": now + left, "active_until": now + hours * 3600, "activated": True}
             log.info("Mašinos %s priedo aktyvuoti nepavyko.", key)
             return {"ready": True, "since": old.get("since", now), "failed": True}
@@ -9381,6 +6062,7 @@ TASKS = {
     "mados_masina": fashion_machine_task,
     "priedai": boosters_task,
 }
+BONUS_FIRST = ("masina", "priedai")  # jei vienu metu laukia kelios užduotys – šios pirma: nuo jų priklauso arenos pergalės
 DEFAULT_OFF = {"sezonas", "renginys", "kortos", "mados_masina"}  # įjungiamos komanda „u“ arba --tasks
 ADDED_TASKS = {"masina", "priedai"}  # naujos užduotys – įjungiamos ir tiems, kurių sąrašas jau išsaugotas
 TASK_ALIASES = {"pasiekimai": "sezonas", "achievements": "sezonas", "teleportas": "renginys", "langeliai": "renginys", "soliteris": "renginys",
@@ -9438,17 +6120,49 @@ def setup_logging():
     log.setLevel(logging.INFO)
 
 
+def save_credentials(creds):
+    """Slaptažodis įrašomas užšifruotas (Windows). Grąžina True, jei užšifruota."""
+    data, locked = {"el_pastas": creds["el_pastas"]}, False
+    if apsauga.AVAILABLE:
+        try:
+            token = apsauga.protect(creds["slaptazodis"])
+            locked = apsauga.unprotect(token) == creds["slaptazodis"]
+        except (OSError, ValueError) as e:
+            log.warning("Slaptažodžio užšifruoti nepavyko: %s", e)
+    if locked:
+        data["slaptazodis_uzsifruotas"] = token
+    else:
+        data["slaptazodis"] = creds["slaptazodis"]
+    write_file_safely(CREDENTIALS_FILE, json.dumps(data, ensure_ascii=False, indent=1), private=True)
+    return locked
+
+
 def load_credentials():
     try:
         data = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
-        if data.get("el_pastas") and data.get("slaptazodis"):
-            if data["slaptazodis"].startswith(data["el_pastas"]):
-                log.warning("Išsaugotas slaptažodis prasideda el. pašto adresu – greičiausiai įklijuota kartu. "
-                            "Jei prisijungti nepavyks, ištrink %s ir įvesk iš naujo.", CREDENTIALS_FILE.name)
-            return data
+        email, password, token = data.get("el_pastas"), data.get("slaptazodis"), data.get("slaptazodis_uzsifruotas")
     except (OSError, ValueError, AttributeError):
-        pass
-    return None
+        return None
+    if email and token:
+        try:
+            password = apsauga.unprotect(token)
+        except (OSError, ValueError):
+            log.warning("Išsaugoto slaptažodžio šiame kompiuteryje perskaityti negalima (aplankas perkeltas iš kito "
+                        "kompiuterio?) – įvesk jį iš naujo.")
+            return None
+    if not (email and password):
+        return None
+    creds = {"el_pastas": email, "slaptazodis": password}
+    if password.startswith(email):
+        log.warning("Išsaugotas slaptažodis prasideda el. pašto adresu – greičiausiai įklijuota kartu. "
+                    "Jei prisijungti nepavyks, ištrink %s ir įvesk iš naujo.", CREDENTIALS_FILE.name)
+    if not token:   # senesnė versija laikė atviru tekstu
+        try:
+            if save_credentials(creds):
+                log.info("Išsaugotas slaptažodis užšifruotas – perskaityti jį gali tik šis Windows vartotojas.")
+        except OSError as e:
+            log.warning("Prisijungimo failo atnaujinti nepavyko: %s", e)
+    return creds
 
 
 def ask_credentials():
@@ -9467,8 +6181,9 @@ def ask_credentials():
     answer = input("Išsaugoti, kad nereikėtų vesti kitą kartą? (t/n) [t]: ").strip().lower()
     creds = {"el_pastas": email, "slaptazodis": password}
     if answer in ("", "t", "taip", "y", "yes"):
-        write_file_safely(CREDENTIALS_FILE, json.dumps(creds, ensure_ascii=False, indent=1), private=True)
-        print(f"Išsaugota faile {CREDENTIALS_FILE.name} (laikyk jį tik savo kompiuteryje).")
+        locked = save_credentials(creds)
+        print(f"Išsaugota faile {CREDENTIALS_FILE.name} "
+              + ("(slaptažodis užšifruotas)." if locked else "(laikyk jį tik savo kompiuteryje)."))
     return creds
 
 
@@ -9579,15 +6294,39 @@ def site_reachable(timeout=15):
         return False
 
 
+offline = {"since": 0.0, "alerted": False}   # nuo kada nepavyksta prisijungti (išlieka ir naršyklę paleidus iš naujo)
+
+
+def session_ok():
+    """Prisijungta: gedimo laikas nunulinamas, o jei gedimo metu paspausta „n“ – dabar patikrinama viskas."""
+    if offline["alerted"]:
+        log.info("Žaidimas vėl pasiekiamas.")
+    offline.update(since=0.0, alerted=False)
+    if ctl.run_all_later:
+        ctl.run_all_later = False
+        ctl.run_all = True
+
+
+def session_failed():
+    now = time.time()
+    offline["since"] = offline["since"] or now
+    minutes = int((now - offline["since"]) // 60)
+    if minutes >= OFFLINE_ALERT_MIN and not offline["alerted"]:
+        offline["alerted"] = True
+        notify_problem(MSG_OFFLINE, minutes=minutes)
+
+
 def ensure_session(page, creds, headless, first=False, force=False):
     """Prieš kiekvieną užduočių grupę patikrina, ar prisijungta; jei ne – prisijungia."""
     attempt = quick = 0
     while True:
         try:
             if not force and is_logged_in(page):
+                session_ok()
                 return
             log.info("Neprisijungta arba sesija baigėsi." if not first else "Neprisijungta.")
             login(page, creds, headless, interactive=first)
+            session_ok()
             return
         except LoginFailed as e:
             if e.wrong_password:
@@ -9595,6 +6334,7 @@ def ensure_session(page, creds, headless, first=False, force=False):
                 sys.exit(f"Prisijungti nepavyko: {e}\nPataisyk arba ištrink failą {CREDENTIALS_FILE.name} "
                          "ir paleisk iš naujo.")
             log.warning("Prisijungti nepavyko: %s", e)
+            session_failed()
         except PlaywrightError as e:
             if page.is_closed():
                 raise QuitRequested
@@ -9604,6 +6344,7 @@ def ensure_session(page, creds, headless, first=False, force=False):
                 nap(3)
                 continue
             log.warning("Svetainė nepasiekiama: %s", str(e).splitlines()[0])
+            session_failed()
             # Jei svetainė atsako, o naršyklė vis tiek ne, užstrigo pati naršyklė (pvz. pakibęs skirtukas) –
             # tame pačiame lange bandyti galima be galo, todėl ji paleidžiama iš naujo.
             if not first and attempt >= 1 and site_reachable():
@@ -9616,7 +6357,9 @@ def ensure_session(page, creds, headless, first=False, force=False):
         wait_min = min(5 * attempt, 30)
         log.info("Bandoma dar kartą po %d min. (n – bandyti dabar)", wait_min)
         for _ in range(wait_min * 60):
-            if ctl.run_all:  # komanda „n“ – nebelaukti
+            if ctl.run_all:  # komanda „n“ – vienas bandymas iš karto; nepavykus vėl laukiama įprastai
+                ctl.run_all = False
+                ctl.run_all_later = True
                 break
             nap(1)
 
@@ -9867,6 +6610,7 @@ def run_scheduler(page, creds, once):
                 due = [n for n in CLOSING_TASKS if n in ctl.enabled]
             else:
                 due = [n for n in TASKS if n in ctl.enabled and schedule.get(n, 0) <= now]
+            due.sort(key=lambda n: n not in BONUS_FIRST)   # priedai įjungiami prieš areną, ne po jos
             if due:
                 ctl.status = "tikrinamas prisijungimas"
                 # po „sesija baigėsi“ – visada tikras prisijungimas
@@ -10044,6 +6788,3 @@ def main():
             if session_stats:
                 print(stats_report())
 
-
-if __name__ == "__main__":
-    main()
