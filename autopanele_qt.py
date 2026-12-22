@@ -232,6 +232,10 @@ class App(G.App):
             return "Baigiama","gold","Robotas baigia darbą"
         if ctl.paused:
             return "Pristabdyta","gold","Paspausk „Tęsti“, kad robotas dirbtų toliau"
+        quiet = ap.heartbeat["quiet"]
+        if quiet>=90:   # one page may take 30 s to give up, so a shorter silence is normal
+            return "Neatsako","warn",(f"Robotas {quiet//60} min. laukia naršyklės. Jei neatsigaus per "
+                                      f"{ap.HANG_RESCUE_SEC//60} min., ji bus paleista iš naujo")
         if ap.offline["since"]:
             since = time.strftime("%H:%M",time.localtime(ap.offline["since"]))
             return "Nėra ryšio","warn",f"Nuo {since} nepavyksta prisijungti prie žaidimo, robotas bando toliau"

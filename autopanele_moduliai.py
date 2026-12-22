@@ -11,7 +11,7 @@ GROUPS = [
     ("Kasdieniai darbai", ["dienos_prizai", "dienos_uzduotys", "ladygram", "butas", "klubo_sou", "vaikinas",
                            "augintiniai", "masina"]),
     ("Tobulėjimas", ["mados_taskai", "priedai", "sezonas"]),
-    ("Renginiai ir žaidimai", ["renginys", "kortos", "mados_masina"]),
+    ("Renginiai ir žaidimai", ["renginys", "kortos", "kortu_renginys", "mados_masina"]),
 ]
 
 MODULES = {
@@ -31,6 +31,7 @@ MODULES = {
     "sezonas": ("★", "Sezonas ir pasiekimai", "Atsiima mados sezono ir pasiekimų prizus."),
     "renginys": ("🎪", "Renginiai", "Žemėlapis, soliteris, kauliukai, atmintis, dovanos ir kiti."),
     "kortos": ("🃏", "Laimingosios kortos", "Atverčia kortas už dolerius."),
+    "kortu_renginys": ("🎴", "Kortų renginys", "„Laimingos kortos“ už smaragdus – grynai sėkmė."),
     "mados_masina": ("🎰", "Mados mašina", "Bingo sukimai – nemokami arba už dolerius."),
 }
 
@@ -67,6 +68,7 @@ FIELDS = {
         ("stats", "fp_stats", "Statai", None),
     ],
     "kortos": [("decks", "cards_decks", "Iš kurių kaladžių traukti", None)],
+    "kortu_renginys": [("int", "cards_event_daily_emeralds", "Kortoms", EM)],
     "mados_masina": [
         ("choice", "mm_mode", "Sukimai", [("nemokamai", "Nemokami"), ("doleriai", "+ už dolerius"),
                                           ("energija", "+ už arenos energiją")]),
@@ -118,7 +120,7 @@ GLOBAL_FIELDS = [("int", "emerald_reserve", "Smaragdų rezervas", "smaragd. – 
 
 EMERALD_LIMIT_KEYS = ["map_daily_emeralds", "sol_daily_emeralds", "dice_daily_emeralds", "memory_daily_emeralds",
                       "board_daily_emeralds", "slot_daily_emeralds", "blocks_daily_emeralds", "fm_daily_emeralds",
-                      "gifts_daily_emeralds", "bf_call_limit"]
+                      "gifts_daily_emeralds", "cards_event_daily_emeralds", "bf_call_limit"]
 
 LABELS = {key: label for fields in list(FIELDS.values()) + [GLOBAL_FIELDS] for _, key, label, _ in fields}
 
@@ -133,7 +135,7 @@ FREE_SPEND = dict({k: 0 for k in EMERALD_LIMIT_KEYS}, sol_draws="nemokamai", sol
 PRESETS = [
     {"id": "taupus", "icon": "🌸", "name": "Taupus",
      "desc": "Viskas, kas nemokama. Smaragdų ir dolerių neleidžia.",
-     "enabled": [m for m in ALL if m not in ("kortos", "augintiniai")],
+     "enabled": [m for m in ALL if m not in ("kortos", "kortu_renginys", "augintiniai")],
      "values": FREE_SPEND},
     {"id": "subalansuotas", "icon": "💖", "name": "Subalansuotas",
      "desc": "Visi moduliai su saikingomis ribomis ir 500 smaragdų rezervu.",
@@ -141,7 +143,7 @@ PRESETS = [
      "values": {"map_daily_emeralds": 300, "sol_daily_emeralds": 300, "dice_daily_emeralds": 300,
                 "memory_daily_emeralds": 100, "board_daily_emeralds": 100, "slot_daily_emeralds": 180,
                 "blocks_daily_emeralds": 150, "fm_daily_emeralds": 250, "gifts_daily_emeralds": 200,
-                "bf_call_limit": 0, "sol_draws": "smaragdai", "sol_packs": "pirkti", "sol_gift_value": 100,
+                "cards_event_daily_emeralds": 60, "bf_call_limit": 0, "sol_draws": "smaragdai", "sol_packs": "pirkti", "sol_gift_value": 100,
                 "gifts_open_now": False, "mm_mode": "doleriai", "mm_daily_dollars": 30_000,
                 "boost_buy": False, "emerald_reserve": 500, "flashback_auto": True}},
     {"id": "be_ribu", "icon": "👑", "name": "Be ribų",
@@ -182,6 +184,7 @@ def read_current(ap):
         "blocks_daily_emeralds": ap.blocks_daily_limit(),
         "fm_daily_emeralds": ap.fm_daily_limit(),
         "gifts_daily_emeralds": ap.gifts_daily_limit(),
+        "cards_event_daily_emeralds": ap.cards_event_daily_limit(),
         "gifts_open_now": bool(st.get("gifts_open_now")),
         "flashback_auto": bool(st.get("flashback_auto", True)),
         "fp_mode": "asim" if st.get("fp_mode") == "asim" else "sim",
@@ -231,7 +234,7 @@ def apply(ap, cfg):
 
     for key in ("emerald_reserve", "bf_call_limit", "map_daily_emeralds", "sol_daily_emeralds", "dice_daily_emeralds",
                 "memory_daily_emeralds", "board_daily_emeralds", "slot_daily_emeralds", "blocks_daily_emeralds",
-                "fm_daily_emeralds", "gifts_daily_emeralds", "mm_daily_dollars", "gifts_open_now", "flashback_auto",
+                "fm_daily_emeralds", "gifts_daily_emeralds", "cards_event_daily_emeralds", "mm_daily_dollars", "gifts_open_now", "flashback_auto",
                 "mm_mode"):
         st[key] = cfg[key]
     if "emerald_reserve" in changed:
@@ -265,7 +268,7 @@ def apply(ap, cfg):
     owner = {key: mod for mod, fields in FIELDS.items() for _, key, _, _ in fields}
     kick = set(on) | {owner[k] for k in changed if k in owner}
     if "emerald_reserve" in changed:
-        kick |= {"renginys", "vaikinas"}
+        kick |= {"renginys", "kortu_renginys", "vaikinas"}
     for m in kick:
         if m in enabled:
             ap.schedule[m] = 0
@@ -302,6 +305,7 @@ TODAY = {
     "renginys": (["memory_games", "dice_games", "blocks_games", "board_squares", "map_opened", "fm_opened",
                   "slot_spins"], "žaidimų"),
     "kortos": (["cards_opened"], "kortų"),
+    "kortu_renginys": (["cards_event_opened"], "kortų"),
     "mados_masina": (["mm_spins"], "sukimų"),
 }
 

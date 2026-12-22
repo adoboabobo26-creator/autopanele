@@ -121,6 +121,8 @@ class WindowTest(unittest.TestCase):
             self.assertNotIn("Taupo",arena.text())
         for change,text,tone in ((patch.object(ap.ctl,"paused",True),"Pristabdyta","gold"),
                                  (patch.dict(ap.offline,since=1.0),"Nėra ryšio","warn"),
+                                 (patch.dict(ap.heartbeat,quiet=120),"Neatsako","warn"),
+                                 (patch.dict(ap.heartbeat,quiet=60),"Veikia","ok"),
                                  (patch.object(a,"bot_done",True),"Sustojo","warn"),
                                  (patch.object(ap.ctl,"status","jungiamasi"),"Jungiamasi","sky")):
             with change:

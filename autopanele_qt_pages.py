@@ -15,7 +15,7 @@ from autopanele_qt_ui import (P, IGNORE, Scroll, Graph, Switch, Elided, Symbol, 
 # Modulių piktogramos (vieno stiliaus, piešiamos pačios programos) ir jų spalvos pagal grupę
 SIGNS = {"dvikovos":"swords","konkursas":"crown","prizai":"trophy","dienos_prizai":"gift","dienos_uzduotys":"quest",
          "ladygram":"camera","butas":"house","klubo_sou":"mask","vaikinas":"heart","augintiniai":"paw","masina":"car",
-         "mados_taskai":"sparkle","priedai":"bolt","sezonas":"star","renginys":"tent","kortos":"cards",
+         "mados_taskai":"sparkle","priedai":"bolt","sezonas":"star","renginys":"tent","kortos":"cards","kortu_renginys":"gem",
          "mados_masina":"slot"}
 TONES = {key:tone for tone,(_,keys) in zip(("primary","gold","violet","sky"),M.GROUPS) for key in keys}
 PRESET_SIGNS = {"taupus":"flower","subalansuotas":"heart","be_ribu":"crown"}

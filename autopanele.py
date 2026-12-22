@@ -110,6 +110,8 @@ LABELS = {
     'pets_spent': 'Augintiniams išleisti doleriai',
     'mm_dollars': 'Mados mašinai išleisti doleriai',
     'cards_dollars': 'Kortoms išleisti doleriai',
+    'cards_event_emeralds': 'Kortų renginiui išleisti smaragdai', 'cards_event_opened': 'Kortų renginio kortos',
+    'cards_event_items': 'Kortų renginio prizai',
     'map_emeralds': 'Žemėlapiui išleisti smaragdai',
     'dice_emeralds': 'Kauliukams išleisti smaragdai', 'dice_combos': 'Kauliukų kombinacijos',
     'dice_games': 'Kauliukų žaidimai', 'dice_zones': 'Užbaigtos kauliukų zonos',
@@ -277,7 +279,7 @@ ENERGY_MAX_WAIT_MIN = 60         # arena ir BP: ateiti ne rečiau nei kas tiek m
 ENERGY_GAP = 2                   # arena ir BP: ateiti, kai energijos bus maks. − tiek (jei tai anksčiau nei ENERGY_MAX_WAIT_MIN)
 ENERGY_WATCH_SHARE = 0.75        # jei viršuje matoma energijos ≥ 75 % maks. (pvz. gauta prizų) – arena / BP iškart
                                  # (maks. be priedo 10 → nuo 8; su priedu 20 → nuo 15)
-ENERGY_REWARD_TASKS = {"sezonas", "kortos", "dienos_prizai", "prizai", "dienos_uzduotys"}  # po jų energija perskaitoma
+ENERGY_REWARD_TASKS = {"sezonas", "kortos", "kortu_renginys", "dienos_prizai", "prizai", "dienos_uzduotys"}  # po jų energija perskaitoma
 ACHIEVEMENTS_CHECK_H = 24        # pasiekimai: kas tiek valandų tikrinti, ar yra atsiimamų prizų (jie atsiranda retai)
 APARTMENT_COLLECT_H = 22         # butas kaupia pajamas iki 24 val. – surinkti kas tiek valandų (tiek pat dolerių, mažiau apsilankymų)
 BP_PRIZES_FALLBACK_H = 12        # konkurso prizai atsiranda tik po dalyvavimo; be jo tikrinti tik kas tiek valandų
@@ -343,6 +345,9 @@ CAR_AUTO_ACTIVATE = True         # mašinos priedą (Pasitikėjimas +40 %, Išti
 CAR_BANK_ARENA = True            # ...ir prieš tai susitaupyti arenos energijos, kad priedo metu būtų daugiau kovų
 CAR_READY_CHECK_MIN = 180        # kai mašinos priedas paruoštas – kas tiek tikrinti (ir priminti terminale)
 TASK_FAIL_ALERT = 3              # Discord: pažymėti, kai ta pati užduotis nepavyksta tiek kartų iš eilės
+HANG_CHECK_SEC = 5               # kas kiek tikrinama, ar robotas neužstrigo laukdamas naršyklės
+HANG_RESCUE_SEC = 4 * 60         # tiek laiko be jokio gyvybės ženklo – roboto naršyklė paleidžiama iš naujo
+                                 # (ilgiau nei bet koks įprastas laukimas: naršyklės paleidimas – iki 180 s)
 STUCK_ALERT_HOURS = 2            # pranešti (Windows ir Discord), kai tiek valandų nėra nei taškų, nei išleistos energijos
 OFFLINE_ALERT_MIN = 60           # pranešti, kai prie žaidimo nepavyksta prisijungti jau tiek minučių
 
@@ -508,6 +513,7 @@ class Control:
     reset = False
     quit = False
     relaunch = False      # h – paleisti naršyklę iš naujo (su langu / be lango)
+    rescued = False       # hang_watchdog ką tik sustabdė užstrigusią naršyklę
     closing = False       # q – prieš išeinant išnaudojama arenos ir BP energija
     run_all = False       # n – atlikti visas užduotis dabar
     headless = False
@@ -543,6 +549,7 @@ Komandos (kol robotas veikia, įrašyk ir spausk Enter):
     s   – statistika;  v – visa statistika;  e – ekonomika (uždirbta / išleista, rekordai, tendencijos)
     dienos – paskutinių dienų suvestinė;  savaite – savaitės suvestinė
     kortos <numeriai> – iš kurių laimingųjų kortų kaladžių traukti (pvz. kortos 3 6 8 – paeiliui)
+    kortos smaragdai <N> – kortų renginys: iki tiek smaragdų per parą (0 – nežaisti)
     soliteris – soliterio nustatymai (nemokamai / smaragdai, pranešti / pirkti <N>)
     mados_taskai – kaip skirstyti mados taškus (sim – visi po lygiai, asim – tik į pasirinktus status)
     mm – Mados mašinos nustatymai (mm nemokamai / doleriai / energija); mmlimitas <N> – dienos dolerių riba
@@ -743,6 +750,17 @@ def command_listener():
             print(weeks_report())
         elif cmd == "d":
             discord_command(arg)
+        elif cmd == "kortos" and arg.lower().startswith("smaragd"):
+            n = arg.split()[-1]
+            if n.isdigit():
+                state["cards_event_daily_emeralds"] = int(n)
+                save_state()
+                log.info("Kortų renginys: per parą iki %s smaragd.%s", n, " (nežaisti)" if n == "0" else "")
+                if int(n) and "kortu_renginys" in ctl.enabled:
+                    schedule["kortu_renginys"] = 0
+            else:
+                print(f"Kortų renginys: per parą iki {cards_event_daily_limit()} smaragd., "
+                      f"šiandien išleista {cards_event_spent_today()}. Pakeisti: kortos smaragdai <N>")
         elif cmd == "kortos":
             nums = [int(x) for x in re.split(r"[\s,]+", arg) if x.isdigit() and 1 <= int(x) <= 20]
             if nums:
@@ -999,10 +1017,20 @@ def command_listener():
             print("Nežinoma komanda. ? – visų komandų sąrašas")
 
 
+# Roboto gyvybės ženklas: n didėja, kol robotas juda, quiet – kiek sekundžių jis nejuda (skaičiuoja hang_watchdog)
+heartbeat = {"n": 0, "quiet": 0}
+
+
+def beat():
+    heartbeat["n"] += 1
+
+
 def nap(seconds):
     """Miegas, kuris paiso komandų. Pauzės laikas neskaičiuojamas."""
     remaining = seconds
+    beat()
     while remaining > 0 or ctl.paused:
+        beat()
         if ctl.quit:
             raise QuitRequested
         if ctl.reset:
@@ -1049,7 +1077,7 @@ def clean_html(page):
 
 def save_debug_html(page, label):
     """Išsaugo dabartinį puslapį į aplanką „klaidos“. Grąžina failo kelią arba None."""
-    if page is None or page.is_closed():
+    if page is None or page.is_closed() or page.url == "about:blank":   # neatsakęs puslapis – nėra ką saugoti
         return None
     try:
         html = clean_html(page)
@@ -1259,6 +1287,9 @@ STAT_LABELS = {
     "fp_spent": "Išleista mados taškų",
     "cards_opened": "Atverstos laimingosios kortos",
     "cards_dollars": "Kortoms išleista dolerių",
+    "cards_event_opened": "Kortų renginys: atversta kortų",
+    "cards_event_items": "Kortų renginys: prizai",
+    "cards_event_emeralds": "Kortų renginys: išleista smaragdų",
     "cards_items": "Kortose laimėti drabužiai",
     "cards_bp_energy": "Kortose laimėta BP energijos",
     "arena_wins": "Arenos pergalės",
@@ -1359,6 +1390,7 @@ EARN_SOURCES = {
     "quests": "Dienos užduotys",
     "season": "Mados sezonas",
     "cards": "Laimingosios kortos",
+    "cards_event": "Kortų renginys",
     "apartment": "Butas",
     "achievements": "Pasiekimai",
     "map": "Žemėlapio langeliai",
@@ -2157,6 +2189,92 @@ def mark_progress():
     progress["t"] = time.time()
 
 
+def kill_browser():
+    """
+    Sustabdo tik šio roboto naršyklę: procesus, kuriuos paleido ši programa ir kurie yra Playwright naršyklių
+    aplanke (ms-playwright). Žaidėjos Chrome neliečiama. Grąžina, kiek procesų sustabdyta.
+    """
+    if os.name != "nt":
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype = k.OpenProcess.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)   # TH32CS_SNAPPROCESS
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return 0
+    children = {}
+    try:
+        entry = PROCESSENTRY32W(dwSize=ctypes.sizeof(PROCESSENTRY32W))
+        more = k.Process32FirstW(snap, ctypes.byref(entry))
+        while more:
+            children.setdefault(entry.th32ParentProcessID, []).append(entry.th32ProcessID)
+            more = k.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        k.CloseHandle(snap)
+    ours, queue_ = set(), [os.getpid()]
+    while queue_:
+        for pid in children.get(queue_.pop(), []):
+            if pid and pid not in ours and pid != os.getpid():
+                ours.add(pid)
+                queue_.append(pid)
+    killed = 0
+    for pid in ours:
+        handle = k.OpenProcess(0x1000 | 0x1, False, pid)   # QUERY_LIMITED_INFORMATION | TERMINATE
+        if not handle:
+            continue
+        try:
+            path, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+            if (k.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size))
+                    and "\\ms-playwright\\" in path.value.lower() and k.TerminateProcess(handle, 1)):
+                killed += 1
+        finally:
+            k.CloseHandle(handle)
+    return killed
+
+
+def hang_watchdog():
+    """
+    Atskira gija: jei robotas HANG_RESCUE_SEC s neparodo gyvybės ženklo, jis laukia atsakymo, kurio nebus (Playwright
+    page.evaluate neturi laiko ribos). Sustabdžius naršyklę laukimas nutrūksta ir ji paleidžiama iš naujo.
+    Skaičiuojami patikrinimai, o ne laikrodis – kompiuterio miegas nelaikomas užstrigimu.
+    """
+    seen = heartbeat["n"]
+    while not ctl.quit:
+        time.sleep(HANG_CHECK_SEC)
+        if heartbeat["n"] != seen or ctl.takeover == "active":   # kai valdo žaidėja – jos naršyklė neliečiama
+            seen, heartbeat["quiet"] = heartbeat["n"], 0
+            continue
+        heartbeat["quiet"] += HANG_CHECK_SEC
+        if heartbeat["quiet"] >= HANG_RESCUE_SEC and not ctl.quit:
+            log.warning("Robotas užstrigo laukdamas naršyklės – ji paleidžiama iš naujo.")
+            ctl.rescued = ctl.relaunch = True   # prieš sustabdant – kad robotas nepalaikytų to žaidėjos uždarytu langu
+            heartbeat["quiet"] = 0
+            try:
+                kill_browser()
+            except Exception:
+                log.exception("Užstrigusios naršyklės sustabdyti nepavyko")
+
+
+def closed_page_error():
+    """Naršyklės nebėra: arba ją sustabdė hang_watchdog (paleidžiama iš naujo), arba uždarė žaidėja (išeinama)."""
+    return RelaunchRequested() if ctl.relaunch else QuitRequested()
+
+
 def stuck_watchdog():
     """
     Atskira gija: jei STUCK_ALERT_HOURS val. nėra nei taškų, nei išleistos energijos – praneša (Windows ir Discord)
@@ -2329,7 +2447,8 @@ SPEND_KEYS = {
     "earn_emerald": [("sol_emeralds", "Soliteris"), ("grid_emeralds", "Renginio langeliai"), ("map_emeralds", "Žemėlapis"),
                      ("bf_call_emeralds", "Skambučiai vaikinui"), ("dice_emeralds", "Kauliukai"),
                      ("blocks_emeralds", "Langeliai"), ("slot_emeralds", "Lošimų automatas"),
-                     ("board_emeralds", "Lentelė"), ("memory_emeralds", "Atminties žaidimas")],
+                     ("board_emeralds", "Lentelė"), ("memory_emeralds", "Atminties žaidimas"),
+                     ("cards_event_emeralds", "Kortų renginys")],
 }
 RECORD_KEYS = [("earn_exp", "taškų"), ("earn_emerald", "smaragdų"), ("earn_dollars", "dolerių"), ("earn_keys", "raktų"),
                ("arena_wins", "arenos pergalių"), ("bp_wins", "BP pergalių")]
@@ -2369,6 +2488,7 @@ EVENT_PROFIT = [
     ("Kauliukai", "dice_emeralds", "dice_combos", "kombinacijos", None),
     ("Atminties žaidimas", "memory_emeralds", "memory_items", "prizai", "memory"),
     ("Lentelė", "board_emeralds", "board_items", "daiktai", None),
+    ("Kortų renginys", "cards_event_emeralds", "cards_event_items", "prizai", "cards_event"),
     ("Lošimų automatas", "slot_emeralds", "slot_items", "daiktai", None),
     ("Langeliai", "blocks_emeralds", "blocks_items", "daiktai", None),
     ("Mados žurnalas", "fm_emeralds", "fm_figures", "figūros", None),
@@ -5505,6 +5625,12 @@ def cards_task(page):
     return None
 
 
+from renginiai.kortos import (  # noqa: E402,F401
+    CARDS_EVENT_DAILY_EMERALDS, CARDS_EVENT_MAX_PRICE, cards_event_spent_today, cards_event_add_spent,
+    cards_event_daily_limit, cards_event_task,
+)
+
+
 def strip_accents(text):
     return text.translate(str.maketrans("ąčęėįšųūž", "aceeisuuz"))
 
@@ -6062,12 +6188,13 @@ TASKS = {
     "renginys": event_task,
     "mados_taskai": fashion_points_task,
     "kortos": cards_task,
+    "kortu_renginys": cards_event_task,
     "masina": car_task,
     "mados_masina": fashion_machine_task,
     "priedai": boosters_task,
 }
 BONUS_FIRST = ("masina", "priedai")  # jei vienu metu laukia kelios užduotys – šios pirma: nuo jų priklauso arenos pergalės
-DEFAULT_OFF = {"sezonas", "renginys", "kortos", "mados_masina"}  # įjungiamos komanda „u“ arba --tasks
+DEFAULT_OFF = {"sezonas", "renginys", "kortos", "kortu_renginys", "mados_masina"}  # įjungiamos komanda „u“ arba --tasks
 ADDED_TASKS = {"masina", "priedai"}  # naujos užduotys – įjungiamos ir tiems, kurių sąrašas jau išsaugotas
 TASK_ALIASES = {"pasiekimai": "sezonas", "achievements": "sezonas", "teleportas": "renginys", "langeliai": "renginys", "soliteris": "renginys",
                 "renginiai": "renginys", "bingo": "mados_masina", "mm": "mados_masina", "korteles": "kortos", "mašina": "masina", "automobilis": "masina",
@@ -6341,7 +6468,7 @@ def ensure_session(page, creds, headless, first=False, force=False):
             session_failed()
         except PlaywrightError as e:
             if page.is_closed():
-                raise QuitRequested
+                raise closed_page_error()
             if "interrupted by another navigation" in str(e) and quick < 3:
                 # svetainė pati nukreipė į kitą puslapį (pvz. welcome.php) – tai ne gedimas, bandoma iš karto
                 quick += 1
@@ -6380,6 +6507,38 @@ def on_dialog(d):
     d.dismiss()
 
 
+def guard_page(page):
+    """
+    Jei puslapis neatsako (goto / reload baigiasi laiko riba), navigacija lieka pakibusi ir kitas page.evaluate lauktų
+    be galo (2026-12-22: robotas sustojo valandoms). Todėl toks puslapis iš karto paliekamas – atidaromas tuščias.
+    """
+    def guarded(call):
+        def run(*args, **kwargs):
+            beat()
+            try:
+                return call(*args, **kwargs)
+            except PlaywrightError as e:
+                if "Timeout" in str(e) and not page.is_closed():
+                    try:
+                        goto("about:blank", timeout=5000)
+                    except PlaywrightError:
+                        pass   # liks hang_watchdog
+                raise
+            finally:
+                beat()
+        return run
+
+    def waited(call):
+        def run(*args, **kwargs):
+            beat()   # žaidimų ciklai laukia taip, o ne per nap()
+            return call(*args, **kwargs)
+        return run
+
+    goto = page.goto
+    page.goto, page.reload = guarded(goto), guarded(page.reload)
+    page.wait_for_timeout = waited(page.wait_for_timeout)
+
+
 def launch_browser(pw, profile, headless):
     browser = pw.chromium.launch_persistent_context(
         profile, headless=headless,
@@ -6391,6 +6550,7 @@ def launch_browser(pw, profile, headless):
     page.set_default_timeout(ELEMENT_TIMEOUT * 1000)
     # Naršyklės langeliai (confirm/alert) atmetami, kad netyčia nieko nenupirktų
     page.on("dialog", on_dialog)
+    guard_page(page)
     return browser, page
 
 
@@ -6640,7 +6800,7 @@ def run_scheduler(page, creds, once):
                         note_task_result(name, result is False or warn_counter.n > warnings_before)
                     except PlaywrightError as e:
                         if page.is_closed():
-                            raise QuitRequested
+                            raise closed_page_error()
                         msg = str(e).splitlines()[0]
                         if any(t in msg for t in TRANSIENT_ERRORS):
                             # puslapis persikrovė užduoties viduryje (pvz. paspausta naršyklės lange) – ne gedimas
@@ -6670,6 +6830,9 @@ def run_scheduler(page, creds, once):
                                 log.info("Puslapis išsaugotas – jei reikia pagalbos, atsiųsk failą %s", path.name)
                         emit_task_report(name, stats_before_task, task_completed and result is not False,
                                          failed_here or warn_counter.n > warnings_before)
+                        if ctl.rescued:   # užstrigusi užduotis – vėliau, kad neužkirstų kelio kitoms
+                            ctl.rescued = False
+                            schedule[name] = max(schedule.get(name, 0), time.time() + ERROR_RETRY_MIN * 60)
                         save_stats()
                         state["next"] = dict(schedule)
                         save_state()
@@ -6757,6 +6920,7 @@ def main():
                         threading.Thread(target=command_listener, daemon=True).start()
                         threading.Thread(target=keep_awake_loop, daemon=True).start()
                         threading.Thread(target=stuck_watchdog, daemon=True).start()
+                        threading.Thread(target=hang_watchdog, daemon=True).start()
                         log.info("AutoPanelė v%s paleista. Užduotys: %s", VERSION, ", ".join(ctl.enabled))
                         if not webhook_url():
                             log.info("Discord pranešimai neįjungti – ataskaitos į Discord nesiunčiamos. "
