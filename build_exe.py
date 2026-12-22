@@ -8,6 +8,9 @@ Duomenys (nustatymai, statistika, žurnalas, naršyklės profilis) – aplanke �
 Pakeitus .py failus – paleisk šį failą dar kartą.
 """
 
+import importlib.util
+import logging
+import re
 import shutil
 import sys
 import tempfile
@@ -16,6 +19,29 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent          # aplankas „kodas“
 OUT = HERE.parent if HERE.name.lower() == "kodas" else HERE   # AutoPanele.exe – pagrindiniame aplanke
 WORK = Path(tempfile.gettempdir()) / "autopanele-build"
+
+
+class MissingModules(logging.Handler):
+    """
+    Trūkstant atminties PyInstaller kartais neranda esančių modulių, tik perspėja ir surenka programą, kuri nepasileidžia
+    (2026-12-22: „No module named ctypes._layout“). Čia įsimenami moduliai, kurie iš tiesų yra, bet į .exe nepateko.
+    """
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.names = []
+
+    def emit(self, record):
+        m = re.search(r'[Hh]idden import "([\w.]+)" not found', record.getMessage())
+        if m and self.exists(m[1]):
+            self.names.append(m[1])
+
+    @staticmethod
+    def exists(name):
+        importlib.invalidate_caches()
+        try:
+            return importlib.util.find_spec(name) is not None
+        except (ImportError, ValueError):
+            return False
 
 
 def main():
@@ -41,6 +67,8 @@ def main():
         except OSError:
             sys.exit("AutoPanele.exe dabar veikia – pirma ją uždaryk (piktograma prie laikrodžio → Išeiti).")
 
+    missing = MissingModules()
+    logging.getLogger("PyInstaller").addHandler(missing)
     PyInstaller.__main__.run([
         str(HERE / "autopanele_qt.py"),
         "--name", "AutoPanele",
@@ -65,6 +93,9 @@ def main():
         "--log-level", "WARN",
     ])
     shutil.rmtree(WORK / "work", ignore_errors=True)
+    if missing.names:
+        sys.exit(f"\nNEPAVYKO: į .exe nepateko {', '.join(missing.names)} – tikriausiai trūko atminties. "
+                 "Uždaryk kitas programas ir paleisk dar kartą. Šio AutoPanele.exe nenaudok.")
     print(f"\nParuošta: {exe}")
 
 
