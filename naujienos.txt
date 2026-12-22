@@ -1,5 +1,4 @@
-Pranešimas Windows'e, kai robotas užstringa ar nepasiekia žaidimo (Discord nebūtinas).
-Priedai ir arena: energija sutaupoma ir išleidžiama, kai veikia populiarumo priedai (su jais laimima ~97 % kovų, be jų ~72 %). Įjunk modulį „Populiarumo priedai“.
-Statistikoje – naujas skirtukas „Renginiai“: kiek smaragdų išleista ir kas už juos gauta.
-Išsaugotas slaptažodis užšifruojamas.
-Pataisyta: „Patikrinti viską“, kai žaidimas nepasiekiamas; teleportacijos zonos, dovanų pirkimas, Mados žurnalo laiko pratęsimas.
+Naujas dizainas: vieno stiliaus piktogramos, ramesnės spalvos, švelnūs judesiai, o pasiekus naują lygį – konfeti.
+Moduliai telpa vienoje eilutėje, tad matosi daugiau iš karto. Aprašymas – užvedus pelę.
+Matosi, ką robotas daro ir kodėl: pvz. „Taupo energiją priedams iki 11:33“ arba „Nėra ryšio“.
+Pataisyta: klaidingas pranešimas „gal kas nors užstrigo?“, kai robotas tyčia taupo energiją; pakeitus temą žurnalas lieka įskaitomas; „Išeiti“ uždaro programą greičiau.

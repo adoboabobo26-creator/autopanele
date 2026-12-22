@@ -8,13 +8,16 @@ import time
 import traceback
 from datetime import date, timedelta
 from PySide6.QtCore import Qt, QTimer, QByteArray
-from PySide6.QtGui import QIcon, QTextCursor, QTextCharFormat, QColor
+from PySide6.QtGui import QIcon, QTextCursor, QTextCharFormat, QTextFormat, QColor
 from PySide6.QtWidgets import (QApplication, QWidget, QStackedWidget, QLineEdit,
                                QMessageBox, QInputDialog, QSizePolicy)
 import autopanele_gui as G
 import autopanele_moduliai as M
-from autopanele_qt_ui import P, THEMES, theme, box, frame, row, label, button, check, pixmap
-from autopanele_qt_pages import Dashboard, Settings, Stats, Log
+from autopanele_qt_ui import (P, MOTION, THEMES, theme, box, frame, row, label, button, check, pixmap, refresh_icon,
+                              Portrait, Toast, Celebration, Elided)
+from autopanele_qt_pages import Dashboard, Settings, Stats, Log, saving, greeting, brief
+
+TONE = QTextFormat.UserProperty   # žurnalo teksto spalvos pavadinimas – pakeitus temą perdažoma pagal jį
 
 
 class Window(QWidget):
@@ -32,6 +35,9 @@ class Window(QWidget):
         return "normal" if self.isVisible() else "withdrawn"
 
     def closeEvent(self,event):
+        if self.owner.quitting:   # programa baigiama – kitaip Qt išėjimą atšauktų ir tektų laukti 20 s
+            event.accept()
+            return
         event.ignore()
         self.owner.hide()
 
@@ -56,6 +62,7 @@ class App(G.App):
         self.quitting = self.updating = self.bot_done = self.just_updated = False
         self.history,self.hist_pos = [],0
         self.switches,self.presets = [],[]
+        self.last_level = None
         self.icon_img = G.logo_image(64)
         self.root = root = Window(self)
         root.setWindowIcon(QIcon(pixmap(self.icon_img)))
@@ -84,11 +91,10 @@ class App(G.App):
 
     def build(self):
         outer = box(self.root,True,0)
-        side = frame(outer,"side",(16,16,16,14),gap=5)
+        side = frame(outer,"side",(16,18,16,14),gap=5)
         side.parentWidget().setFixedWidth(216)
-        portrait = label(side)
-        portrait.setAlignment(Qt.AlignCenter)
-        portrait.setPixmap(pixmap(G.logo_image(196)).scaled(84,84,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        self.portrait = Portrait(side,pixmap(G.logo_image(196)))
+        side.addSpacing(4)
         label(side,G.APP_NAME,"brand").setAlignment(Qt.AlignCenter)
         label(side,"SuperPanelės robotas · v"+str(self.ap.VERSION)).setAlignment(Qt.AlignCenter)
         side.addSpacing(15)
@@ -109,12 +115,12 @@ class App(G.App):
         titles = box(gap=3)
         head.addLayout(titles,1)
         self.title = label(titles,"","title")
-        self.sub = label(titles)
-        self.sub.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+        self.sub = Elided(titles)
         self.pill = label(head,"","pill")
-        self.pause = button(head,"Pauzė",lambda:self.send("p"),symbol="pause")
-        button(head,"Patikrinti viską",lambda:self.send("n"),symbol="bolt")
-        self.take = button(head,"Perimti kontrolę",self.toggle_takeover,"primary","gamepad")
+        self.pill.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Fixed)
+        self.pause = button(head," Pauzė",lambda:self.send("p"),symbol="pause")
+        button(head," Patikrinti viską",lambda:self.send("n"),symbol="bolt")
+        self.take = button(head," Perimti kontrolę",self.toggle_takeover,"primary","gamepad")
         self.banner = label(area,wrap=True)
         self.banner.hide()
         update = frame(area,pad=10)
@@ -134,7 +140,8 @@ class App(G.App):
         self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         self.notice = QTimer(self.root)
         self.notice.setSingleShot(True)
-        self.notice.timeout.connect(self.refresh_status)
+        self.toaster = Toast(self.root)
+        self.notice.timeout.connect(self.toaster.leave)
 
     def navigate(self,key,focus=None):
         self.page = self.gui["page"] = key
@@ -156,17 +163,81 @@ class App(G.App):
             QTimer.singleShot(0,lambda:w.scroller.jump(w.cards[focus]))
 
     def toast(self,text,color="ok"):
-        self.status.setText(text)
-        self.status.setToolTip(text)
+        self.toaster.say(text,color if color in P else "warn")
         self.notice.start(3700)
+
+    def set_symbol(self,b,name):
+        if b.property("symbol")!=name:
+            b.setProperty("symbol",name)
+            refresh_icon(b)
+
+    def awake(self):
+        """Ar langas matomas (kitaip judesiai stabdomi)."""
+        return self.root.isVisible() and not self.root.isMinimized()
+
+    def celebrate_level(self):
+        """Pasiekus naują lygį – konfeti (jei langas paslėptas, palaukiama, kol jį atidarysi)."""
+        level = self.ap.header.get("level")
+        if not isinstance(level,int) or not self.awake():
+            return
+        if self.last_level and level>self.last_level:
+            self.toast(f"Sveikiname! Pasiektas {level} lygis","gold")
+            if MOTION["on"]:
+                Celebration(self.root)
+        self.last_level = level
 
     def toggle_theme(self):
         self.gui["theme"] = "light" if self.gui["theme"]=="dark" else "dark"
         theme(self.root,self.gui["theme"])
+        self.recolor_log()
         self.refresh_status()
         if self.page=="stats":
             self.pages["stats"].refresh()
         self.save_window()
+
+    def recolor_log(self):
+        """Žurnale jau esantis tekstas perdažomas naujos temos spalvomis."""
+        doc = self.text.document()
+        parts = []
+        block = doc.begin()
+        while block.isValid():
+            it = block.begin()
+            while not it.atEnd():
+                piece = it.fragment()
+                tone = piece.charFormat().property(TONE)
+                if tone:
+                    parts.append((piece.position(),piece.length(),tone))
+                it += 1
+            block = block.next()
+        cursor = QTextCursor(doc)
+        cursor.beginEditBlock()
+        for start,length,tone in parts:
+            cursor.setPosition(start)
+            cursor.setPosition(start+length,QTextCursor.KeepAnchor)
+            fmt = QTextCharFormat()
+            fmt.setForeground(QColor(P[tone]))
+            cursor.mergeCharFormat(fmt)
+        cursor.endEditBlock()
+
+    def bot_state(self):
+        """Ką robotas dabar daro: (trumpas tekstas, spalva, paaiškinimas)."""
+        ap,ctl = self.ap,self.ap.ctl
+        if self.bot_done:
+            return "Sustojo","warn","Robotas sustojo – uždaryk programą ir paleisk iš naujo"
+        if ctl.takeover=="active":
+            return "Valdai tu","sky","Tu valdai žaidimą, robotas laukia"
+        if ctl.takeover=="request":
+            return "Perimama…","sky","Robotas baigia veiksmą"
+        if ctl.closing or ctl.quit:
+            return "Baigiama","gold","Robotas baigia darbą"
+        if ctl.paused:
+            return "Pristabdyta","gold","Paspausk „Tęsti“, kad robotas dirbtų toliau"
+        if ap.offline["since"]:
+            since = time.strftime("%H:%M",time.localtime(ap.offline["since"]))
+            return "Nėra ryšio","warn",f"Nuo {since} nepavyksta prisijungti prie žaidimo, robotas bando toliau"
+        if ctl.status in ("paleidžiama","jungiamasi","tikrinamas prisijungimas"):
+            return "Jungiamasi","sky","Robotas jungiasi prie žaidimo"
+        return "Veikia","ok",saving(ap) or "Robotas dirba pagal grafiką"
 
     def after_change(self):
         self.refresh_status()
@@ -206,22 +277,33 @@ class App(G.App):
             check(w,pid==current)
         active = ctl.takeover=="active"
         requested = ctl.takeover=="request"
-        state = ("Sustojo" if self.bot_done else "Valdai tu" if active else "Perimama…" if requested
-                 else "Pristabdyta" if ctl.paused else "Baigiama" if ctl.closing or ctl.quit else
-                 "Jungiamasi" if ctl.status in ("paleidžiama","jungiamasi","tikrinamas prisijungimas") else "Veikia")
+        state,tone,why = self.bot_state()
         self.pill.setText("●  "+state)
+        self.pill.setToolTip(why)
+        style = "color:"+P[tone]
+        if self.pill.styleSheet()!=style:
+            self.pill.setStyleSheet(style)
         self.root.setWindowTitle(f"{G.APP_NAME} v{ap.VERSION} · Qt"+(" – "+state if active or ctl.paused else ""))
         self.lady.setText("  ♥  "+str(ap.state.get("lady_name") or "") if ap.state.get("lady_name") else "")
-        self.pause.setText("Tęsti" if ctl.paused else "Pauzė")
-        self.take.setText("Grąžinti robotui" if active else "Atšaukti" if requested else "Perimti kontrolę")
+        self.pause.setText(" Tęsti" if ctl.paused else " Pauzė")
+        self.set_symbol(self.pause,"play" if ctl.paused else "pause")
+        self.take.setText(" Grąžinti robotui" if active else " Atšaukti" if requested else " Perimti kontrolę")
+        self.set_symbol(self.take,"hand_back" if active else "close" if requested else "gamepad")
+        self.set_symbol(self.theme_btn,"sun" if self.gui["theme"]=="dark" else "moon")
+        self.set_symbol(self.browser_btn,"eye" if ctl.headless else "eye_off")
+        self.portrait.set_working(tone=="ok" and "vykdoma" in str(ctl.status) and self.awake())
+        if self.page=="dashboard":
+            self.sub.setText(greeting(ap))
+        self.celebrate_level()
         self.banner.setVisible(bool(ctl.takeover))
         self.banner.setText("Tu valdai žaidimą. Baigusi spausk „Grąžinti robotui“." if active else "Robotas baigia veiksmą ir atidarys žaidimą…")
         self.theme_btn.setText("  Šviesi tema" if self.gui["theme"]=="dark" else "  Tamsi tema")
         self.browser_btn.setText("  Rodyti naršyklę" if ctl.headless else "  Slėpti naršyklę")
-        if not self.notice.isActive():
-            text = self.status_text(ap) if not self.bot_done else "Robotas sustojo. Uždaryk langą, kad išeitum."
-            self.status.setText(text)
-            self.status.setToolTip(text)
+        text = self.status_text(ap) if not self.bot_done else "Robotas sustojo. Uždaryk langą, kad išeitum."
+        if state=="Veikia" and saving(ap):
+            text = saving(ap)+"   ·   "+text
+        self.status.setText(text)
+        self.status.setToolTip(text)
         if self.page in ("dashboard","settings") or (self.page=="stats" and int(time.time())%30==0):
             self.pages[self.page].refresh()
         if self.tray and self.tray.title!=state:
@@ -239,10 +321,11 @@ class App(G.App):
             color = "primary" if tag else "warn" if G.WARN_WORDS.search(body) else "gold" if G.GOLD_WORDS.search(body) else "text"
             fmt = QTextCharFormat()
             fmt.setForeground(QColor(P[color]))
+            fmt.setProperty(TONE,color)
             cursor.insertText(line,fmt)
             if stamp and not tag and not body.startswith("Kitas veiksmas"):
                 feed = self.pages["dashboard"].feed
-                feed.appendPlainText(line[1:6]+"   "+body.strip())
+                feed.appendPlainText(line[1:6]+"   "+brief(body))
         if follow:
             bar.setValue(bar.maximum())
 

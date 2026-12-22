@@ -261,7 +261,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.4"                   # didinti, kai siunčiama nauja versija
+VERSION = "5.5"                   # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros
@@ -3093,6 +3093,8 @@ def duels_visit(page):
         if energy <= keep:
             log.info("Arena: taupoma %s – laikoma iki %d, kol atsistatys iki %d.", at, keep,
                      ((header.get("arena") or {}).get("max") or 10) - 1)
+            if boost > time.time():
+                mark_progress()  # taupoma tyčia – ne užstrigo (jei priedo laikas jau praėjo – neskaitoma)
             return None
         log.info("Arena: taupoma %s – kovojama iki %d.", at, keep)
     spend(page, SEL_ARENA_ENERGY, SEL_CHALLENGE, keep=keep, label="Iššūkis", stat="arena",
@@ -3302,6 +3304,8 @@ def bp_judge_all(page):
             want_html()
         random_delay()
         after = number(page, SEL_BP_ENERGY)
+        if after is not None and after < energy:
+            mark_progress()  # BP energija tikrai išleista
         stuck = stuck + 1 if after is not None and after >= energy else 0
         if stuck >= 3:
             if reloads >= 2:

@@ -1,11 +1,53 @@
 """AutoPanelė – bendri Qt valdikliai. Visa grafika piešiama Qt lango buferyje."""
+import math
+import random
+import sys
+import time
 from functools import lru_cache
-from PySide6.QtCore import Qt, QPointF, QRectF, QSize, Signal
-from PySide6.QtGui import (QColor, QPainter, QPen, QPixmap, QImage, QIcon,
-                           QPainterPath, QLinearGradient)
+from PySide6.QtCore import Qt, QPointF, QRectF, QSize, Signal, QTimer, QVariantAnimation, QEasingCurve
+from PySide6.QtGui import (QColor, QPainter, QPen, QPixmap, QImage, QIcon, QFont, QFontMetrics,
+                           QPainterPath, QLinearGradient, QConicalGradient)
 from PySide6.QtWidgets import (QWidget, QFrame, QGridLayout, QHBoxLayout, QVBoxLayout, QPushButton,
                                QLabel, QScrollArea, QSizePolicy, QAbstractButton, QToolTip)
-from autopanele_stilius import THEMES, compact, full, nice_max, draw_icon
+from autopanele_stilius import THEMES, compact, full, nice_max, draw_icon, mix
+
+
+def windows_animations():
+    """Ar Windows nustatymuose įjungti animacijos efektai (jei ne – ir čia viskas keičiasi iš karto)."""
+    try:
+        import ctypes
+        on = ctypes.c_int(1)
+        ctypes.windll.user32.SystemParametersInfoW(0x1042,0,ctypes.byref(on),0)
+        return bool(on.value)
+    except Exception:
+        return True
+
+
+MOTION = {"on": windows_animations()}
+
+
+def animate(owner, ms, step, start=0.0, end=1.0, curve=QEasingCurve.OutCubic, done=None):
+    """Sklandžiai keičia reikšmę; step(v) kviečiama kiekvienam kadrui."""
+    a = QVariantAnimation(owner)
+    a.setDuration(ms)
+    a.setStartValue(float(start))
+    a.setEndValue(float(end))
+    a.setEasingCurve(curve)
+    a.valueChanged.connect(step)
+    if done:
+        a.finished.connect(done)
+    a.start()
+    return a
+
+
+def repeat(owner, ms, step, frame=80):
+    """Nesibaigiantis lėtas judesys: step(0..1). Kadrai reti (~12 per sek.), kad robotas neapkrautų kompiuterio."""
+    t = QTimer(owner)
+    began = time.monotonic()
+    t.timeout.connect(lambda: step((time.monotonic()-began)*1000%ms/ms))
+    t.start(frame)
+    return t
+
 
 P = {}
 EXP = QSizePolicy.Policy.Expanding
@@ -17,42 +59,73 @@ def pixmap(image):
     return QPixmap.fromImage(QImage(data, image.width, image.height, QImage.Format_RGBA8888))
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=512)
 def icon(name, color):
-    return QIcon(pixmap(draw_icon(name, 40, color)))
+    return QIcon(pixmap(draw_icon(name, 48, color)))
+
+
+def title_bar(root):
+    """Windows 11: lango antraštė nudažoma programos spalva (senesnėse versijose – tiesiog tamsi / šviesi)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        def put(what, value):
+            v = ctypes.c_int(value)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(root.winId())),what,ctypes.byref(v),4)
+        c = QColor(P["side_top"])
+        put(20,int(c.lightness()<128))
+        put(35,c.red()|c.green()<<8|c.blue()<<16)
+    except Exception:
+        pass
 
 
 def theme(root, name):
     P.update(THEMES[name])
     css = """
-    QWidget { color:@text; font: 13px "Segoe UI"; }
+    QWidget { color:@text; font: 13px "Segoe UI Variable Text","Segoe UI"; }
     QWidget#window, QScrollArea, QStackedWidget, QWidget#body { background:@bg; border:0; }
-    QFrame#side { background:@sidebar; border-right:1px solid @border; }
-    QFrame#stripe { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 @primary,stop:1 @gold); }
-    QFrame#card, QFrame#chosen { background:@surface; border:1px solid @border; border-radius:14px; }
-    QFrame#chosen { border-color:@gold; }
+    QDialog { background:@surface; }
+    QFrame#side { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 @side_top,stop:0.45 @sidebar);
+                  border-right:1px solid @border; }
+    QFrame#stripe { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 @primary,stop:0.6 @gold,stop:1 @violet); }
+    QFrame#card, QFrame#tile { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 @surface_top,stop:1 @surface);
+                  border:1px solid @border; border-radius:14px; }
+    QFrame#tile { border-radius:12px; }
+    QFrame#tile:hover { background:@tile_hover; border-color:@faint; }
     QLabel { background:transparent; color:@text; border:none; }
     QLabel#sub { color:@muted; font-size:12px; }
-    QLabel#title { font-size:23px; font-weight:700; }
-    QLabel#brand { font-size:20px; font-weight:700; }
+    QLabel#title { font:700 24px "Segoe UI Variable Display","Segoe UI"; }
+    QLabel#brand { font:700 20px "Segoe UI Variable Display","Segoe UI"; }
     QLabel#bold { font-size:15px; font-weight:600; }
-    QLabel#value { font-size:21px; font-weight:700; }
-    QLabel#section { color:@gold; font-size:11px; font-weight:600; padding-top:5px; }
-    QLabel#pill { background:@surface2; border-radius:15px; padding:7px 12px; color:@ok; font-weight:600; }
+    QLabel#module { font-size:14px; font-weight:600; }
+    QLabel#value { font:700 21px "Segoe UI Variable Display","Segoe UI"; }
+    QLabel#section { color:@muted; font-size:11px; font-weight:700; padding-top:6px; }
+    QLabel#pill { background:@surface2; border-radius:15px; padding:6px 13px; color:@ok; font-weight:600; }
     QLabel#status { border-top:1px solid @border; color:@muted; padding:7px 22px; font-size:12px; }
+    QLabel#toast { background:@surface2; border:1px solid @soft_border; border-radius:17px; padding:8px 18px;
+                   font-weight:600; }
     QPushButton { border:1px solid @border; border-radius:10px; padding:7px 12px;
                   background:@surface2; font-weight:600; }
     QPushButton#small { padding:4px 10px; font-size:12px; }
     QPushButton#action { padding:4px; background:transparent; border:none; }
-    QPushButton#nav { background:transparent; color:@muted; text-align:left; padding:11px 13px; border:none; }
+    QPushButton#nav { background:transparent; color:@muted; text-align:left; padding:10px 13px; border:none; }
     QPushButton:hover, QPushButton#nav:hover, QPushButton#action:hover { background:@secondary_hover; }
+    QPushButton:pressed, QPushButton#nav:pressed, QPushButton#action:pressed { background:@nav_active; }
     QPushButton#nav:checked { background:@nav_active; color:@primary; }
-    QPushButton:checked, QPushButton#primary, QPushButton#small:checked { background:@primary; color:@on_primary; border-color:@primary; }
+    QPushButton:checked, QPushButton#small:checked { background:@nav_active; color:@primary; border-color:@soft_border; }
+    QPushButton#primary { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 @primary,stop:1 @primary2);
+                          color:@on_primary; border-color:@primary; }
     QPushButton#primary:hover { background:@primary_hover; }
+    QPushButton#primary:pressed { background:@primary; }
     QPushButton:focus, QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border:1px solid @sky; }
     QLineEdit, QSpinBox, QComboBox, QPlainTextEdit, QTableWidget {
-        background:@input_bg; border:1px solid @border; border-radius:7px; padding:6px; selection-background-color:@sel; }
-    QPlainTextEdit#log { background:@log_bg; font:13px Consolas; padding:12px; }
+        background:@input_bg; border:1px solid @border; border-radius:8px; padding:6px;
+        selection-background-color:@sel; selection-color:@text; }
+    QComboBox { padding-right:26px; }
+    QComboBox::drop-down { border:0; width:24px; }
+    QComboBox::down-arrow { image:none; }
+    QPlainTextEdit#log { background:@log_bg; font:13px "Cascadia Mono",Consolas; padding:12px; border-radius:12px; }
     QPlainTextEdit#feed { background:transparent; color:@muted; border:none; font-size:12px; padding:0; }
     QHeaderView::section, QComboBox QAbstractItemView, QToolTip {
         color:@text; background:@surface2; border:1px solid @border; padding:5px; }
@@ -61,6 +134,8 @@ def theme(root, name):
     QScrollBar:vertical { width:10px; }
     QScrollBar:horizontal { height:10px; }
     QScrollBar::handle { background:@faint; border-radius:3px; margin:2px; min-height:24px; min-width:24px; }
+    QScrollBar::handle:hover { background:@primary; }
+    QScrollBar::handle:disabled { background:transparent; }
     QScrollBar::add-line, QScrollBar::sub-line { height:0; width:0; }
     QScrollBar::add-page, QScrollBar::sub-page { background:transparent; }
     """
@@ -68,6 +143,7 @@ def theme(root, name):
     root.setStyleSheet(re.sub(r"@(\w+)", lambda m: P[m[1]], css))
     for button in root.findChildren(QPushButton):
         refresh_icon(button)
+    title_bar(root)
     root.update()
 
 
@@ -91,8 +167,8 @@ def row(parent, gap=8):
     return layout
 
 
-def frame(parent, name="card", pad=13, stretch=0, gap=7):
-    widget = QFrame()
+def frame(parent, name="card", pad=13, stretch=0, gap=7, kind=QFrame):
+    widget = kind()
     widget.setObjectName(name)
     if isinstance(parent, QGridLayout):
         parent.addWidget(widget)
@@ -132,26 +208,250 @@ def check(widget, enabled):
         refresh_icon(widget)
 
 
+class Elided(QLabel):
+    """Vienos eilutės tekstas: jei netelpa, baigiamas daugtaškiu, o visas matomas užvedus pelę."""
+    def __init__(self, layout):
+        super().__init__()
+        self.setObjectName("sub")
+        self.setSizePolicy(IGNORE, QSizePolicy.Preferred)
+        layout.addWidget(self, 1)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setFont(self.font())
+        p.setPen(QColor(P["muted"]))
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width())
+        p.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, text)
+        p.end()
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text)
+
+
+class Symbol(QWidget):
+    """Piktograma švelniai nuspalvintame apskritime; spalva visada pagal dabartinę temą."""
+    def __init__(self, layout, name, tone, size=28):
+        super().__init__()
+        self.name, self.tone = name, tone
+        self.setFixedSize(size,size)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        layout.addWidget(self)
+
+    def set_tone(self, tone):
+        if tone != self.tone:
+            self.tone = tone
+            self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        s = self.width()
+        shade = QColor(P[self.tone])
+        shade.setAlpha(34)
+        p.setPen(Qt.NoPen)
+        p.setBrush(shade)
+        p.drawRoundedRect(QRectF(0,0,s,s),s*.32,s*.32)
+        inner = round(s*.6)
+        icon(self.name,P[self.tone]).paint(p,(s-inner)//2,(s-inner)//2,inner,inner)
+        p.end()
+
+
+class Tile(QFrame):
+    """Modulio eilutė. Kol modulis dirba – jos kraštas švelniai pulsuoja."""
+    def __init__(self):
+        super().__init__()
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setAttribute(Qt.WA_Hover)
+        self.glow, self.pulse = 0.0, None
+
+    def set_running(self, on):
+        if on == (self.pulse is not None or self.glow > 0):
+            return
+        if self.pulse:
+            self.pulse.stop()
+            self.pulse.deleteLater()
+            self.pulse = None
+        self.glow = 1.0 if on else 0.0
+        if on and MOTION["on"]:
+            self.pulse = repeat(self,2400,self.breathe)
+        self.update()
+
+    def breathe(self, v):
+        self.glow = .55+.45*math.cos(2*math.pi*v)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.glow <= 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        color = QColor(P["primary"])
+        for width,alpha in ((5,45),(1.6,230)):
+            color.setAlpha(int(alpha*self.glow))
+            p.setPen(QPen(color,width))
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1,1,-1,-1),11.5,11.5)
+        p.end()
+
+
 class Switch(QAbstractButton):
     def __init__(self, layout, title, action):
         super().__init__()
+        self.at, self.slide = 0.0, None
         self.setAccessibleName(title)
         self.setToolTip(title)
         self.setFixedSize(40,23)
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
+        self.toggled.connect(self.move_knob)
         self.clicked.connect(action)
         layout.addWidget(self)
+
+    def move_knob(self, on):
+        if self.slide:
+            self.slide.stop()
+            self.slide.deleteLater()
+            self.slide = None
+        if MOTION["on"] and self.isVisible():
+            self.slide = animate(self,190,self.place,self.at,float(on))
+        else:
+            self.place(float(on))
+
+    def place(self, v):
+        self.at = v
+        self.update()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(P["gold"]),2) if self.hasFocus() else Qt.NoPen)
-        p.setBrush(QColor(P["primary" if self.isChecked() else "switch_off"]))
-        p.drawRoundedRect(QRectF(1,1,38,21),11,11)
+        p.setPen(QPen(QColor(P["sky"]),2) if self.hasFocus() else Qt.NoPen)
+        on = mix(P["primary"],P["surface"],.22)
+        p.setBrush(QColor(mix(P["switch_off"],on,self.at)))
+        p.drawRoundedRect(QRectF(1,1,38,21),10.5,10.5)
         p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0,0,0,38))
+        p.drawEllipse(QPointF(12+16*self.at,12.6),8,8)
         p.setBrush(Qt.white)
-        p.drawEllipse(QPointF(28 if self.isChecked() else 12,11.5),8,8)
+        p.drawEllipse(QPointF(12+16*self.at,11.5),8,8)
+        p.end()
+
+
+class Portrait(QWidget):
+    """Roboto portretas su spalvotu žiedu. Kol robotas ką nors daro – žiedas lėtai sukasi."""
+    def __init__(self, layout, picture):
+        super().__init__()
+        self.picture, self.angle, self.spin = picture, 60.0, None
+        self.setFixedSize(98,98)
+        layout.addWidget(self,0,Qt.AlignHCenter)
+
+    def set_working(self, on):
+        if (on and MOTION["on"]) == (self.spin is not None):
+            return
+        if self.spin:
+            self.spin.stop()
+            self.spin.deleteLater()
+            self.spin = None
+        else:
+            self.spin = repeat(self,9000,self.turn)
+
+    def turn(self, v):
+        self.angle = 60-360*v
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing|QPainter.SmoothPixmapTransform)
+        ring = QConicalGradient(QPointF(49,49),self.angle%360)
+        for at,tone in ((0,"primary"),(.35,"gold"),(.7,"violet"),(1,"primary")):
+            ring.setColorAt(at,QColor(P[tone]))
+        p.setPen(QPen(ring,2.6))
+        p.drawEllipse(QPointF(49,49),46.5,46.5)
+        p.drawPixmap(QRectF(7,7,84,84),self.picture,QRectF(self.picture.rect()))
+        p.end()
+
+
+class Toast(QLabel):
+    """Trumpas pranešimas, išnyrantis lango apačioje."""
+    def __init__(self, root):
+        super().__init__(root)
+        self.setObjectName("toast")
+        self.setTextFormat(Qt.PlainText)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAlignment(Qt.AlignCenter)
+        self.move_anim = None
+        self.hide()
+
+    def say(self, text, tone="ok"):
+        root = self.parentWidget()
+        room = root.width()-216-60
+        self.setText(text)
+        self.setToolTip(text)
+        self.setStyleSheet("color:"+P[tone])
+        self.setWordWrap(False)
+        self.adjustSize()
+        if self.width() > room:
+            self.setText(self.fontMetrics().elidedText(text,Qt.ElideRight,room-40))
+            self.adjustSize()
+        x = 216+(root.width()-216-self.width())//2
+        y = root.height()-52-self.height()
+        self.raise_()
+        self.show()
+        self.glide(x,root.height() if MOTION["on"] else y,y)
+
+    def leave(self):
+        if self.isVisible():
+            self.glide(self.x(),self.y(),self.parentWidget().height(),self.hide)
+
+    def glide(self, x, start, end, done=None):
+        if self.move_anim:
+            self.move_anim.stop()
+            self.move_anim.deleteLater()
+            self.move_anim = None
+        if MOTION["on"]:
+            curve = QEasingCurve.InCubic if done else QEasingCurve.OutBack
+            self.move_anim = animate(self,260,lambda v:self.move(x,int(v)),start,end,curve,done=done)
+        else:
+            self.move(x,int(end))
+            if done:
+                done()
+
+
+class Celebration(QWidget):
+    """Konfeti pasiekus naują lygį. Netrukdo spausti ir pati pradingsta."""
+    def __init__(self, root):
+        super().__init__(root)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setGeometry(root.rect())
+        self.t = 0.0
+        tones = ("primary","gold","violet","sky","ok")
+        self.bits = [(random.random(),random.uniform(-.5,-.02),random.uniform(.9,1.9),random.uniform(-.06,.06),
+                      random.uniform(5,11),random.uniform(-500,500),random.choice(tones),random.random()<.3)
+                     for _ in range(110)]
+        self.raise_()
+        self.show()
+        animate(self,3200,self.step,curve=QEasingCurve.Linear,done=self.deleteLater)
+
+    def step(self, v):
+        self.t = v
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing|QPainter.SmoothPixmapTransform)
+        p.setPen(Qt.NoPen)
+        w,h,t = self.width(),self.height(),self.t
+        p.setOpacity(min(1,(1-t)*4))
+        for x,y,speed,drift,size,spin,tone,star in self.bits:
+            p.save()
+            p.translate((x+drift*math.sin(t*9+x*20))*w,(y+speed*t)*h)
+            p.rotate(spin*t)
+            if star:
+                icon("sparkle",P[tone]).paint(p,-8,-8,16,16)
+            else:
+                p.setBrush(QColor(P[tone]))
+                p.drawRoundedRect(QRectF(-size/2,-size/4,size,size/2),1.5,1.5)
+            p.restore()
         p.end()
 
 
@@ -169,6 +469,9 @@ class Scroll(QScrollArea):
         self.content = box(body, pad=(0,0,9,12), gap=10)
         self.content.setAlignment(Qt.AlignTop)
         self.setWidget(body)
+        bar = self.verticalScrollBar()
+        bar.setEnabled(False)
+        bar.rangeChanged.connect(lambda low,high: bar.setEnabled(high>low))
         parent.addWidget(self,1)
 
     def resizeEvent(self, e):
@@ -184,6 +487,7 @@ class Graph(QWidget):
         super().__init__()
         self.color, self.trend = color, trend
         self.data, self.hover = [], None
+        self.shown, self.fill = 0.0, None
         self.setFixedHeight(height)
         self.setSizePolicy(IGNORE, QSizePolicy.Fixed)
         self.setMouseTracking(True)
@@ -193,13 +497,32 @@ class Graph(QWidget):
     def series(self, data):
         if self.data != data:
             self.data, self.hover = data, None
+            if self.height()==9:
+                self.refill(min(1.0,float(data[0][1] or 0)) if data else 0.0)
             self.update()
+
+    def refill(self, end):
+        if self.fill:
+            self.fill.stop()
+            self.fill.deleteLater()
+            self.fill = None
+        if MOTION["on"] and self.isVisible():
+            self.fill = animate(self,650,self.show_level,self.shown,end)
+        else:
+            self.shown = end
+
+    def show_level(self, v):
+        self.shown = v
+        self.update()
 
     def mouseMoveEvent(self, e):
         if self.data:
-            margin = 60 if self.trend else 0
-            f = (e.position().x()-margin)/max(1,self.width()-margin)
-            self.select(max(0,min(len(self.data)-1,int(f*len(self.data)))))
+            n = len(self.data)
+            if self.trend:
+                i = round((e.position().x()-65)/max(1,self.width()-90)*(n-1))
+            else:
+                i = int(e.position().x()/max(1,self.width())*n)
+            self.select(max(0,min(n-1,i)))
 
     def select(self, i):
         self.hover = i
@@ -238,19 +561,24 @@ class Graph(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(P["track"]))
             p.drawRoundedRect(QRectF(0,1,w,7),3,3)
-            p.setBrush(color)
-            p.drawRoundedRect(QRectF(0,1,w*min(1,peak),7),3,3)
+            if self.shown>0:
+                shine = QLinearGradient(0,0,w,0)
+                shine.setColorAt(0,color)
+                shine.setColorAt(1,QColor(mix(P[self.color],P["gold"],.6)))
+                p.setBrush(shine)
+                p.drawRoundedRect(QRectF(0,1,max(7,w*self.shown),7),3.5,3.5)
             return
         if not self.trend:
             gap = w/len(values)
             p.setPen(Qt.NoPen)
-            for i,v in enumerate(values):
-                p.setBrush(color.lighter(125) if i==self.hover else color if v else QColor(P["track"]))
+            soft = QColor(mix(P[self.color],P["surface"],.58 if h<50 else .3))
+            for i,v in enumerate(values):   # šiandiena – ryški, ankstesnės dienos – blankesnės
+                p.setBrush(QColor(P["track"]) if not v else color if i in (self.hover,len(values)-1) else soft)
                 size = max(2,(h-1)*v/max(peak,1))
                 p.drawRoundedRect(QRectF(i*gap+1,h-size,max(1,gap-2),size),2,2)
             return
         top = nice_max(peak)
-        w,h = max(1,w-78),h-36
+        w,h = max(1,w-90),h-36
         for frac in [0,.5,1]:
             y = int(10+h*(1-frac))
             p.setPen(QColor(P["grid"]))
