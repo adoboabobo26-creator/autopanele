@@ -75,6 +75,7 @@ def child(case):
                 print("NO RELAUNCH")
             except A.RelaunchRequested:
                 print("relaunch")
+            A.HANG_RESCUE_SEC = 240     # as in the real bot: a slow PC may need more than 3 s to start the new browser
             browser.close()
             browser, page = A.launch_browser(pw, tmp + "/profile", True)
             print("new browser:", page.goto(base + "/ok").status)
@@ -83,11 +84,64 @@ def child(case):
     print("done")
 
 
+def lost_child(case):
+    """The bot's own main() with one fake task whose first run loses the browser (2026-12-23: the PC ran out of memory)."""
+    import logging
+    import os
+
+    def end_driver():
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        f"Get-CimInstance Win32_Process -Filter \"ParentProcessId={os.getpid()} and Name='node.exe'\" | "
+                        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"], timeout=30)
+
+    runs, launches, real_launch = [0], [0], A.launch_browser
+
+    def launch(*args):
+        launches[0] += 1
+        if case == "relaunch_fails" and launches[0] == 2:
+            raise A.PlaywrightError("BrowserType.launch_persistent_context: Failed to launch")
+        if case == "relaunch_fails" and launches[0] == 3:
+            raise Exception("Connection closed while reading from the driver")
+        return real_launch(*args)
+
+    def task(page):
+        runs[0] += 1
+        if runs[0] == 1:
+            if case == "page_crash":
+                try:
+                    page.goto("chrome://crash", timeout=5000)
+                except A.PlaywrightError:
+                    pass
+            else:
+                (end_driver if case == "driver" else A.kill_browser)()
+            time.sleep(1)
+        page.evaluate("() => 1")
+        print("recovered")
+        raise A.QuitRequested
+
+    def console():
+        A.log.addHandler(logging.StreamHandler(sys.stdout))
+        A.log.setLevel(logging.INFO)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        nothing = {n: MagicMock() for n in ("save_state", "save_stats", "remember_old_duels", "command_listener",
+                                            "keep_awake_loop", "notify_problem", "emit_task_report", "record_daily")
+                   if hasattr(A, n)}
+        with patch.multiple(A, setup_logging=console, load_credentials=lambda: {"el_pastas": "x", "slaptazodis": "x"},
+                            is_logged_in=lambda page: page.evaluate("() => true"), launch_browser=launch,
+                            plan_next=lambda *a: 0, DEBUG_DIR=Path(tmp) / "klaidos", LOST_RETRY_SEC=1,
+                            RELAUNCH_WAIT_SEC=1, state={"version": A.VERSION}, **nothing), \
+             patch.dict(A.TASKS, {"dvikovos": task}, clear=True), \
+             patch.object(sys, "argv", ["x", "--headless", "--tasks", "dvikovos", "--profile", tmp + "/profile"]):
+            A.main()
+    print("done")
+
+
 class RealBrowserTest(unittest.TestCase):
     def run_child(self, case):
         try:
             r = subprocess.run([sys.executable, __file__, "--child", case], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=40, cwd=Path(__file__).parent)
+                               encoding="utf-8", errors="replace", timeout=90, cwd=Path(__file__).parent)
         except subprocess.TimeoutExpired as e:
             self.fail(f"FROZEN after: {(e.stdout or b'').decode('utf-8', 'replace')!r}")
         self.assertIn("done", r.stdout, r.stderr[-800:])
@@ -108,6 +162,18 @@ class RealBrowserTest(unittest.TestCase):
         self.assertIn("freed:", out)
         self.assertIn("relaunch", out)
         self.assertIn("new browser: 200", out)
+
+    def test_lost_hidden_browser_is_started_again(self):
+        self.assertIn("recovered", self.run_child("lost"))
+
+    def test_lost_playwright_driver_is_started_again(self):
+        self.assertIn("recovered", self.run_child("driver"))
+
+    def test_crashed_page_is_started_again(self):
+        self.assertIn("recovered", self.run_child("page_crash"))
+
+    def test_failed_restart_is_tried_again(self):
+        self.assertIn("recovered", self.run_child("relaunch_fails"))
 
 
 # ---------------------------------------------------------------- logic only
@@ -159,9 +225,12 @@ class SafetyNetTest(unittest.TestCase):
         page.is_closed.return_value = True
         return page
 
-    def session(self, relaunch):
+    def test_watchdog_ends_with_the_bot(self):
+        self.assertEqual(self.watch(500, done=True), 0)
+
+    def session(self, relaunch, headless=False):
         with patch.object(A, "is_logged_in", side_effect=A.PlaywrightError("Target closed")), \
-             patch.object(A.ctl, "relaunch", relaunch), patch.object(A, "nap"):
+             patch.object(A.ctl, "relaunch", relaunch), patch.object(A.ctl, "headless", headless), patch.object(A, "nap"):
             A.ensure_session(self.closed(), creds=None, headless=True)
 
     def test_restart_on_purpose_does_not_quit_while_connecting(self):
@@ -169,6 +238,9 @@ class SafetyNetTest(unittest.TestCase):
 
     def test_window_closed_by_player_still_quits_while_connecting(self):
         self.assertRaises(A.QuitRequested, self.session, False)
+
+    def test_hidden_browser_cannot_be_closed_by_player(self):
+        self.assertRaises(A.RelaunchRequested, self.session, False, headless=True)
 
     def task(self, relaunch):
         with patch.dict(A.TASKS, {"konkursas": MagicMock(side_effect=A.PlaywrightError("Target closed"))}), \
@@ -193,6 +265,6 @@ class SafetyNetTest(unittest.TestCase):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--child"]:
-        child(sys.argv[2])
+        (lost_child if sys.argv[2] in ("lost", "driver", "page_crash", "relaunch_fails") else child)(sys.argv[2])
     else:
         unittest.main()

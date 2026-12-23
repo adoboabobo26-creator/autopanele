@@ -348,6 +348,8 @@ TASK_FAIL_ALERT = 3              # Discord: pažymėti, kai ta pati užduotis ne
 HANG_CHECK_SEC = 5               # kas kiek tikrinama, ar robotas neužstrigo laukdamas naršyklės
 HANG_RESCUE_SEC = 4 * 60         # tiek laiko be jokio gyvybės ženklo – roboto naršyklė paleidžiama iš naujo
                                  # (ilgiau nei bet koks įprastas laukimas: naršyklės paleidimas – iki 180 s)
+LOST_RETRY_SEC = 120             # dingus naršyklei (pvz. pritrūkus atminties) – po tiek kartojama nutrūkusi užduotis
+RELAUNCH_WAIT_SEC = 60           # naršyklės nepavyko paleisti arba ji vėl dingo – tiek laukiama prieš bandant vėl
 STUCK_ALERT_HOURS = 2            # pranešti (Windows ir Discord), kai tiek valandų nėra nei taškų, nei išleistos energijos
 OFFLINE_ALERT_MIN = 60           # pranešti, kai prie žaidimo nepavyksta prisijungti jau tiek minučių
 
@@ -504,6 +506,10 @@ class RelaunchRequested(Exception):
     pass
 
 
+class BrowserLost(RelaunchRequested):
+    """Naršyklė dingo pati (nulūžo, pritrūko atminties) – paleidžiama iš naujo."""
+
+
 class TakeoverRequested(ResetRequested):
     """Žaidėja nori pati valdyti naršyklę – dabartinė užduotis nutraukiama ir vėliau kartojama."""
 
@@ -512,6 +518,7 @@ class Control:
     paused = False
     reset = False
     quit = False
+    done = False          # main() baigėsi – sargams nebėra ką stebėti
     relaunch = False      # h – paleisti naršyklę iš naujo (su langu / be lango)
     rescued = False       # hang_watchdog ką tik sustabdė užstrigusią naršyklę
     closing = False       # q – prieš išeinant išnaudojama arenos ir BP energija
@@ -2254,7 +2261,7 @@ def hang_watchdog():
     Skaičiuojami patikrinimai, o ne laikrodis – kompiuterio miegas nelaikomas užstrigimu.
     """
     seen = heartbeat["n"]
-    while not ctl.quit:
+    while not (ctl.quit or ctl.done):
         time.sleep(HANG_CHECK_SEC)
         if heartbeat["n"] != seen or ctl.takeover == "active":   # kai valdo žaidėja – jos naršyklė neliečiama
             seen, heartbeat["quiet"] = heartbeat["n"], 0
@@ -2270,9 +2277,25 @@ def hang_watchdog():
                 log.exception("Užstrigusios naršyklės sustabdyti nepavyko")
 
 
-def closed_page_error():
-    """Naršyklės nebėra: arba ją sustabdė hang_watchdog (paleidžiama iš naujo), arba uždarė žaidėja (išeinama)."""
-    return RelaunchRequested() if ctl.relaunch else QuitRequested()
+# Naršyklės, jos puslapio arba ją valdančio Playwright proceso nebėra, nors page.is_closed() to dar gali nežinoti
+LOST_ERRORS = ("Target page, context or browser has been closed", "Connection closed", "Target crashed", "Page crashed")
+
+
+def browser_gone(page, e):
+    return page.is_closed() or any(t in str(e) for t in LOST_ERRORS)
+
+
+def closed_page_error(page):
+    """
+    Naršyklės nebėra: ją sustabdė hang_watchdog (paleidžiama iš naujo), uždarė žaidėja (išeinama) arba ji dingo pati.
+    Paslėptos naršyklės žaidėja uždaryti negali, todėl ji visada paleidžiama iš naujo (2026-12-23: pritrūkus atminties
+    robotas tyliai sustojo).
+    """
+    if ctl.relaunch:
+        return RelaunchRequested()
+    if page.is_closed() and not ctl.headless:
+        return QuitRequested()
+    return BrowserLost()
 
 
 def stuck_watchdog():
@@ -2281,7 +2304,7 @@ def stuck_watchdog():
     (veikia ir tada, kai užduotis „pakibo“). Pauzė ir kompiuterio miegas laikas neskaičiuojami.
     """
     last_tick, alerted = time.time(), False
-    while not ctl.quit:
+    while not (ctl.quit or ctl.done):
         time.sleep(60)
         now = time.time()
         if now - last_tick > 5 * 60 or ctl.paused or not ({"dvikovos", "konkursas"} & set(ctl.enabled)):
@@ -6467,8 +6490,8 @@ def ensure_session(page, creds, headless, first=False, force=False):
             log.warning("Prisijungti nepavyko: %s", e)
             session_failed()
         except PlaywrightError as e:
-            if page.is_closed():
-                raise closed_page_error()
+            if browser_gone(page, e):
+                raise closed_page_error(page)
             if "interrupted by another navigation" in str(e) and quick < 3:
                 # svetainė pati nukreipė į kitą puslapį (pvz. welcome.php) – tai ne gedimas, bandoma iš karto
                 quick += 1
@@ -6799,8 +6822,9 @@ def run_scheduler(page, creds, once):
                         # nepavyko = kasdienė užduotis grąžino False arba užduotis parašė įspėjimą
                         note_task_result(name, result is False or warn_counter.n > warnings_before)
                     except PlaywrightError as e:
-                        if page.is_closed():
-                            raise closed_page_error()
+                        if browser_gone(page, e):
+                            schedule[name] = time.time() + LOST_RETRY_SEC
+                            raise closed_page_error(page)
                         msg = str(e).splitlines()[0]
                         if any(t in msg for t in TRANSIENT_ERRORS):
                             # puslapis persikrovė užduoties viduryje (pvz. paspausta naršyklės lange) – ne gedimas
@@ -6861,6 +6885,17 @@ def run_scheduler(page, creds, once):
                 nap(5 * 60)
 
 
+def wait_to_relaunch():
+    """Laukiama prieš vėl paleidžiant naršyklę. Ne nap(): kitos komandos be naršyklės neturi ką daryti."""
+    ctl.status = "paleidžiama"
+    until = time.monotonic() + RELAUNCH_WAIT_SEC
+    while time.monotonic() < until:
+        beat()
+        if ctl.quit or ctl.closing:
+            raise QuitRequested
+        time.sleep(0.25)
+
+
 def main():
     global BASE_URL, LOGIN_URL
     ap = argparse.ArgumentParser(description="AutoPanelė – superpanelės robotas")
@@ -6906,53 +6941,71 @@ def main():
     ctl.has_credentials = bool(creds)
     first_start = True
 
-    with sync_playwright() as pw:
-        try:
-            while True:  # komanda h paleidžia naršyklę iš naujo
-                ctl.can_takeover = False
-                browser, page = launch_browser(pw, args.profile, ctl.headless)
-                ctl.page = page
-                try:
-                    ctl.status = "jungiamasi"
-                    ensure_session(page, creds, ctl.headless, first=first_start)
-                    if first_start:
-                        first_start = False
-                        threading.Thread(target=command_listener, daemon=True).start()
-                        threading.Thread(target=keep_awake_loop, daemon=True).start()
-                        threading.Thread(target=stuck_watchdog, daemon=True).start()
-                        threading.Thread(target=hang_watchdog, daemon=True).start()
-                        log.info("AutoPanelė v%s paleista. Užduotys: %s", VERSION, ", ".join(ctl.enabled))
-                        if not webhook_url():
-                            log.info("Discord pranešimai neįjungti – ataskaitos į Discord nesiunčiamos. "
-                                     "Įjungti: d <webhook nuoroda>")
-                        elif not discord_mention():
-                            log.info("Patarimas: d user <tavo Discord ID> – tada apie problemas Discord'e tave pažymės.")
-                        check_new_day()
-                    run_scheduler(page, creds, args.once)
-                    if args.once and _drama_task_feed is not None:
-                        _drama_task_feed.flush(timeout=20)
-                    break  # čia patenkama tik su --once
-                except RelaunchRequested:
-                    ctl.relaunch = False  # ir taip paleidžiama iš naujo – antras kartas nereikalingas
-                    log.info("Naršyklė paleidžiama iš naujo %s.", "be lango" if ctl.headless else "su langu")
-                finally:
+    try:
+        while True:  # komanda h paleidžia naršyklę iš naujo
+            ctl.can_takeover = False
+            launched = time.monotonic()
+            try:
+                # kiekvienai naršyklei – naujas Playwright procesas: dingus senajam, per jį nieko nebepaleistum
+                with sync_playwright() as pw:
+                    browser, page = launch_browser(pw, args.profile, ctl.headless)
+                    ctl.page = page
+                    wait = False
                     try:
-                        browser.close()
-                    except Exception:
-                        pass
-        except (QuitRequested, KeyboardInterrupt):
-            log.info("Sustabdyta.")
-        except Exception as e:
-            log.exception("Robotas sustojo dėl klaidos")  # visa klaida – ir į autopanele.log, ne tik į ekraną
-            notify_problem(MSG_CRASH, wait=True, err=short_error(e))
-            raise
-        finally:
-            if _drama_task_feed is not None:
-                try:
-                    _drama_task_feed.flush(timeout=5)
-                except Exception:
-                    pass
-            save_stats()
-            if session_stats:
-                print(stats_report())
+                        ctl.status = "jungiamasi"
+                        ensure_session(page, creds, ctl.headless, first=first_start)
+                        if first_start:
+                            first_start = False
+                            threading.Thread(target=command_listener, daemon=True).start()
+                            threading.Thread(target=keep_awake_loop, daemon=True).start()
+                            threading.Thread(target=stuck_watchdog, daemon=True).start()
+                            threading.Thread(target=hang_watchdog, daemon=True).start()
+                            log.info("AutoPanelė v%s paleista. Užduotys: %s", VERSION, ", ".join(ctl.enabled))
+                            if not webhook_url():
+                                log.info("Discord pranešimai neįjungti – ataskaitos į Discord nesiunčiamos. "
+                                         "Įjungti: d <webhook nuoroda>")
+                            elif not discord_mention():
+                                log.info("Patarimas: d user <tavo Discord ID> – tada apie problemas Discord'e tave pažymės.")
+                            check_new_day()
+                        run_scheduler(page, creds, args.once)
+                        if args.once and _drama_task_feed is not None:
+                            _drama_task_feed.flush(timeout=20)
+                        break  # čia patenkama tik su --once
+                    except BrowserLost:
+                        ctl.relaunch = False
+                        log.warning("Naršyklė netikėtai dingo (gal kompiuteriui trūko atminties) – ji paleidžiama iš naujo.")
+                        wait = time.monotonic() - launched < RELAUNCH_WAIT_SEC   # dingsta vos paleista – neskubama
+                    except RelaunchRequested:
+                        ctl.relaunch = False  # ir taip paleidžiama iš naujo – antras kartas nereikalingas
+                        log.info("Naršyklė paleidžiama iš naujo %s.", "be lango" if ctl.headless else "su langu")
+                    finally:
+                        try:
+                            browser.close()
+                        except Exception:
+                            pass
+            except Exception as e:
+                # nepasileidus pačiam Playwright procesui, klaida būna paprasta Exception („Connection closed...“)
+                broken = isinstance(e, (PlaywrightError, OSError)) or any(t in str(e) for t in LOST_ERRORS)
+                if first_start or not broken:
+                    raise
+                log.warning("Naršyklė nepasileidžia: %s – bandoma vėl po %d s.", short_error(e), RELAUNCH_WAIT_SEC)
+                wait = True
+            if wait:
+                wait_to_relaunch()
+    except (QuitRequested, KeyboardInterrupt):
+        log.info("Sustabdyta.")
+    except Exception as e:
+        log.exception("Robotas sustojo dėl klaidos")  # visa klaida – ir į autopanele.log, ne tik į ekraną
+        notify_problem(MSG_CRASH, wait=True, err=short_error(e))
+        raise
+    finally:
+        ctl.done = True
+        if _drama_task_feed is not None:
+            try:
+                _drama_task_feed.flush(timeout=5)
+            except Exception:
+                pass
+        save_stats()
+        if session_stats:
+            print(stats_report())
 
