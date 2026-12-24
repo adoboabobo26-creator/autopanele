@@ -3,7 +3,9 @@ Soliteris: kortą nuo stalo galima paimti, jei ji 1 aukštesnė arba žemesnė u
 (žaidimo užuomina prie K rodo „A arba Q“)
 """
 
+import itertools
 import random
+import re
 import time
 
 from playwright.sync_api import Error as PlaywrightError
@@ -228,24 +230,161 @@ SOL_NEWGAME_CONFIRM_JS = """() => {
 SOL_PACKS_DEFAULT = [{"cards": 5, "price": 15}, {"cards": 10, "price": 25}]  # pagal žaidimą (įvertinimui pranešime)
 
 
-def sol_estimate(cols, top, k, rollouts=ap.SOL_ROLLOUTS):
+# ----- Planavimas -----
+# Visas žaidimas – viena 52 kortų kaladė: ant stalo 24–27, kaladėje 15–18, o „papildomos“ 10 – jos likutis (2026-12-24:
+# devyniuose žaidimuose nė vienos vertės nepasirodė daugiau nei 4). Todėl matytos kortos pasako, kokios dar liko.
+SOL_PLAN_LIMIT = 250_000   # padėčių × kortų: daugiau būtų per lėta – tada imama paprasčiau (sol_best_seq)
+SOL_NO_CARD = -99          # dar neatversta jokia korta – nieko paimti negalima
+SOL_EPS = 1e-4             # lygiomis – geriau paimti daugiau kortų
+
+
+def sol_track(cols, drawn):
     """
-    Simuliacija: kiek vidutiniškai dovanų dar būtų pasiekta, ištraukus k atsitiktinių kortų ir žaidžiant kaip robotas.
-    Grąžina (vidutiniškai dovanų, tikimybė pasiekti bent vieną).
+    Šio žaidimo jau matytos ir nuo stalo dingusios kortos (vertės). Įsimenama ir tarp apsilankymų; pradėjus naują žaidimą –
+    iš naujo. Ištrauktą kortą prideda sol_note_drawn, paimtą nuo stalo – pats, palyginęs su anksčiau matytu stalu.
     """
-    start = sol_unreached(cols)
-    total = hit = 0
+    now = [[c["rank"] for c in col] for col in cols]
+    st = ap.state.get("sol_seen") or {}
+    old = st.get("cols") or []
+    if len(old) == len(now) and any(old) and all(o[:len(n)] == n for o, n in zip(old, now)):
+        seen = st["cards"] + [r for o, n in zip(old, now) for r in o[len(n):]]
+    else:
+        seen = [drawn["rank"]] if drawn.get("rank") else []
+    ap.state["sol_seen"] = {"cols": now, "cards": seen}
+    return seen
+
+
+def sol_note_drawn(rank):
+    if rank and ap.state.get("sol_seen"):
+        ap.state["sol_seen"]["cards"].append(rank)
+
+
+def sol_odds(cols, seen):
+    """Kokia tikimybė ištraukti kiekvieną vertę ([0], 1–13). Jei kaladė ne įprasta (>4 vienodų) – visos vienodos."""
+    left = [0] + [4] * 13
+    for r in seen + [c["rank"] for col in cols for c in col]:
+        if r:
+            left[r] -= 1
+    total = sum(left)
+    if min(left) < 0 or total <= 0:
+        return [0] + [1 / 13] * 13
+    return [n / total for n in left]
+
+
+def sol_plan(cols, k, odds, end=None, one=False):
+    """
+    Tikslus planas: T[kiek kortų liko stulpeliuose] = (V, A). V[k] – kiek dar vidutiniškai bus paimta dovanų, traukiant
+    k kortų ir kaskart žaidžiant geriausiai; A[k][vertė] – tiek pat, kai ta vertė ką tik atversta (jei ji ką nors keičia).
+    end(padėtis) – kiek verta padėtis kaladei baigusis; one – zonai trūksta vienos dovanos (paėmus žaidimas baigtas).
+    None – lenta per didelė.
+    """
+    size = max(1, k)
+    for col in cols:
+        size *= len(col) + 1
+    if size > SOL_PLAN_LIMIT:
+        return None
+    table = {}
+    for lens in itertools.product(*(range(len(col) + 1) for col in cols)):
+        moves = {}   # atversta vertė → ką ja galima paimti: (kortos vertė, dovana, kas po to)
+        for i, n in enumerate(lens):
+            if n:
+                card = cols[i][n - 1]
+                rank, gift = card["rank"], bool(card["gift"])
+                now, later = table[lens[:i] + (n - 1,) + lens[i + 1:]]
+                move = (rank, gift + SOL_EPS, now, later, gift and one)
+                for top in (rank % 13 + 1, (rank - 2) % 13 + 1):
+                    moves.setdefault(top, []).append(move)
+        moves = [(top, odds[top], opts) for top, opts in moves.items()]
+        value, after = [end(lens) if end else 0.0], []
+        for d in range(k + 1):
+            stop, row, total, share = value[d], {}, 0.0, 0.0
+            for top, p, opts in moves:
+                best = stop
+                for rank, gain, now, later, last in opts:
+                    v = 1.0 if last else gain + later[d].get(rank, now[d])
+                    if v > best:
+                        best = v
+                if best > stop:
+                    row[top] = best
+                    total += p * best
+                    share += p
+            after.append(row)
+            if d < k:
+                value.append(total + (1 - share) * stop)
+        table[lens] = (value, after)
+    return table
+
+
+def sol_gain(move, d, one):
+    rank, gift, (value, after) = move
+    if gift and one:
+        return 1.0
+    return gift + SOL_EPS + after[d].get(rank, value[d])
+
+
+def sol_next(cols, top, k, odds, end=None, one=False):
+    """Geriausias ėjimas: (stulpelis arba None – geriau neimti, kiek dovanų dar tikėtina). top None – džokeris."""
+    table = sol_plan(cols, k, odds, end, one)
+    if table is None:
+        seq = sol_best_seq(cols, top)
+        return (seq[0] if seq else None), None
+    lens = tuple(len(col) for col in cols)
+    best, col = table[lens][0][k], None
+    for i, n in enumerate(lens):
+        if n and (top is None or abs(cols[i][-1]["rank"] - top) in (1, 12)):
+            v = sol_gain((cols[i][-1]["rank"], bool(cols[i][-1]["gift"]), table[lens[:i] + (n - 1,) + lens[i + 1:]]), k, one)
+            if v > best:
+                best, col = v, i
+    return col, best
+
+
+def sol_guess(cols, k, odds, rollouts=200):
+    """Per didelei lentai: kiek dovanų vidutiniškai duotų k kortų, žaidžiant paprasčiau (atsitiktiniai bandymai)."""
+    start, total = sol_unreached(cols), 0
     for _ in range(rollouts):
-        cs = [[dict(c) for c in col] for col in cols]
-        t = top
-        for _ in range(k):
-            t = random.randint(1, 13)
-            for c in sol_best_seq(cs, t):
-                t = cs[c].pop()["rank"]
-        got = start - sol_unreached(cs)
-        total += got
-        hit += got > 0
-    return total / rollouts, hit / rollouts
+        cs = [list(col) for col in cols]
+        for top in random.choices(range(14), odds, k=k):
+            for c in sol_best_seq(cs, top):
+                cs[c].pop()
+        total += start - sol_unreached(cs)
+    return total / rollouts
+
+
+def sol_rate_packs(cols, packs, seen, prof, one=False):
+    """
+    Papildomų kortų paketai: exp – kiek dovanų jie vidutiniškai duotų, cost – visa kaina (paketas ir mokami traukimai;
+    pirmas – nemokamas), net – nauda smaragdais pagal žaidėjos dovanos vertę. Po 5 kortų dar galima nusipirkti kitas 5.
+    """
+    odds, worth = sol_odds(cols, seen), max(1, prof["gift_value"])
+    per_draw = ap.SOL_DRAW_MAX_PRICE if prof["draws"] == "smaragdai" else 0
+    lens, rated = tuple(len(col) for col in cols), []
+    for pk in packs:
+        table = sol_plan(cols, pk["cards"], odds, None, one)
+        exp = min(table[lens][0][pk["cards"]], sol_unreached(cols)) if table else sol_guess(cols, pk["cards"], odds)
+        cost = pk["price"] + (pk["cards"] - 1) * per_draw
+        rated.append(dict(pk, exp=exp, cost=cost, net=exp * worth - cost, per_gift=cost / exp if exp > 0.005 else None))
+    return rated
+
+
+def sol_after_deck(cols, seen, prof, one=False):
+    """Kiek dovanų dar verta padėtis kaladei baigusis, jei tada galima pirkti kortų (pagal tą pačią taisyklę)."""
+    if prof["packs"] != "pirkti" or not prof["gift_value"]:
+        return None
+    price = SOL_PACKS_DEFAULT[-1]["price"]
+    if sol_spent_today() + price > sol_daily_limit():
+        return None
+    n = SOL_PACKS_DEFAULT[-1]["cards"]
+    table = sol_plan(cols, n, sol_odds(cols, seen), None, one)
+    if table is None:
+        return None
+    cost = (price + (n - 1) * (ap.SOL_DRAW_MAX_PRICE if prof["draws"] == "smaragdai" else 0)) / prof["gift_value"]
+    return lambda lens: max(0.0, table[lens][0][n] - cost)
+
+
+def sol_last_gift(zone):
+    """Ar zonai trūksta tik vienos dovanos („6/7“): ją paėmus iškart dalijama nauja lenta, tad antra nebesvarbi."""
+    m = re.match(r"\s*(\d+)\s*/\s*(\d+)", zone or "")
+    return bool(m) and int(m[2]) - int(m[1]) == 1
 
 
 def sol_spent_today():
@@ -289,8 +428,9 @@ def sol_paid_draw_needed(st):
     ng_wait = ap.parse_timer(st["timer"])
     if not ng_wait:
         return True  # nemokamas žaidimas jau laukia – nemokamų traukimų laukti nebėra kada
-    free_wait = ap.parse_timer(deck.get("timer")) or ap.SOL_FREE_DRAW_MIN * 60
-    free_possible = 0 if ng_wait < free_wait else 1 + int((ng_wait - free_wait) // (ap.SOL_FREE_DRAW_MIN * 60))
+    every = ap.SOL_FREE_DRAW_MIN * 60
+    free_wait = ap.parse_timer(deck.get("timer")) or every
+    free_possible = 0 if ng_wait < free_wait else 1 + int((ng_wait - free_wait) // every)
     return deck.get("left", 0) > free_possible
 
 
@@ -339,8 +479,6 @@ def sol_buy_pack(page, st, pk, why):
         if page.evaluate(ap.CARD_CONFIRM_JS):  # patvirtinimas be smaragdų / deimantų ženklo
             ap.click(page, "[data-ap-confirm]")
             ap.nap(2)
-    ap.state.pop("sol_commit", None)
-    ap.save_state()
     ap.log.warning("Soliteris: papildomų kortų nupirkti nepavyko (kortų nepadaugėjo) – stabdoma.")
     return 0, "nepavyko"
 
@@ -348,10 +486,10 @@ def sol_buy_pack(page, st, pk, why):
 def sol_out_of_cards(page, st, prof, probe=False):
     """
     Kaladė tuščia, ėjimų nėra, dovanos nepasiektos. Profilis „pirkti“ – įvertina papildomų kortų paketus ir perka
-    geriausią, jei viena dovana vidutiniškai kainuoja ne daugiau nei gift_value; kitaip – praneša žaidėjai.
+    naudingiausią, jei viena dovana su visais traukimais kainuoja ne daugiau nei gift_value; kitaip – praneša žaidėjai.
     Grąžina (išleista smaragdų, sprendimas): "nupirkta", "neverta", "nepavyko", "pranesta".
     """
-    cols, top = st["cols"], (st["drawn"] or {}).get("rank")
+    cols = st["cols"]
     key = sol_board_key(cols)
     packs = SOL_PACKS_DEFAULT
     real = []
@@ -368,31 +506,12 @@ def sol_out_of_cards(page, st, prof, probe=False):
             ap.log.info("Soliteris: siūloma papildomų kortų: %s.",
                      ", ".join(f"{x['cards']} už {x['price']} smaragd." for x in real))
         packs = real or SOL_PACKS_DEFAULT
-    # anksčiau nuspręsta pirkti abu paketus – antrasis perkamas nebesvarstant
-    commit = ap.state.get("sol_commit")
-    if commit and (commit.get("zone") != st.get("zoneName") or time.time() - commit.get("ts", 0) > 6 * 3600):
-        commit = None
-        ap.state.pop("sol_commit", None)
-        ap.save_state()
-    if commit and prof["packs"] == "pirkti":
-        second = next((x for x in real if x["cards"] == commit["cards"]), None)
-        ap.state.pop("sol_commit", None)
-        ap.save_state()
-        if second and sol_can_spend(second["price"]):
-            return sol_buy_pack(page, st, second, f"antras paketas – iš anksto nuspręsta pirkti abu ({commit['why']})")
-    if len(packs) >= 2:  # abu paketai kartu: pirmiau didesnis, paskui (nebesvarstant) – mažesnis
-        big, small = sorted(packs, key=lambda x: -x["cards"])[:2]
-        packs = packs + [{"cards": big["cards"] + small["cards"], "price": big["price"] + small["price"],
-                          "combo": (big, small), "i": big.get("i")}]
-    rated = []
-    for pk in packs:
-        exp, chance = sol_estimate(cols, top, pk["cards"])
-        rated.append(dict(pk, exp=exp, chance=chance, per_gift=(pk["price"] / exp) if exp else None))
-    summary = "; ".join(f"{'abu: ' if x.get('combo') else ''}{x['cards']} k. už {x['price']} – bent viena dovana ~{x['chance']:.0%}"
-                        + (f", ~{x['per_gift']:.0f} smaragd. už dovaną" if x["per_gift"] and x["chance"] >= 0.01 else "")
-                        for x in rated)
+    one = sol_last_gift(st.get("zone"))
+    rated = sol_rate_packs(cols, packs, sol_track(cols, st["drawn"] or {}), prof, one)
+    summary = "; ".join(f"{x['cards']} k. už {x['cost']} su traukimais – vidutiniškai ~{x['exp']:.1f} dovanos"
+                        + (f", ~{x['per_gift']:.0f} smaragd. už dovaną" if x["per_gift"] else "") for x in rated)
     if prof["packs"] == "pirkti":
-        good = [x for x in rated if x["per_gift"] and x["per_gift"] <= prof["gift_value"] and sol_can_spend(x["price"])]
+        good = [x for x in rated if x["net"] > 0 and sol_can_spend(x["price"])]
         if not good:
             ap.log.info("Soliteris: papildomų kortų pirkti neverta (riba %d smaragd. už dovaną): %s.",
                      prof["gift_value"], summary)
@@ -401,15 +520,7 @@ def sol_out_of_cards(page, st, prof, probe=False):
         if not real:
             ap.log.info("Soliteris: pirkti būtų verta (%s), bet pasirinkimo atidaryti nepavyko.", summary)
             return 0, "nepavyko"
-        if good:
-            pk = min(good, key=lambda x: x["per_gift"])
-            if pk.get("combo"):
-                big, small = pk["combo"]
-                ap.state["sol_commit"] = {"cards": small["cards"], "zone": st.get("zoneName"), "ts": time.time(),
-                                       "why": f"{pk['cards']} k. už {pk['price']}, ~{pk['per_gift']:.0f} smaragd. už dovaną"}
-                ap.save_state()
-                return sol_buy_pack(page, st, big, f"pirmas iš dviejų – paskui dar {small['cards']} už {small['price']}; {summary}")
-            return sol_buy_pack(page, st, pk, summary)
+        return sol_buy_pack(page, st, max(good, key=lambda x: x["net"]), summary)
     if ap.state.get("sol_alerted") != key:
         ap.state["sol_alerted"] = key
         ap.save_state()
@@ -422,8 +533,8 @@ def sol_out_of_cards(page, st, prof, probe=False):
 
 def solitaire_task(page, path):
     """
-    Soliteris. Ima kortas nuo stalo (perrenka visas ėjimų sekas: dovanos, tada ilgiausia grandinė), tada traukia iš
-    kaladės pagal profilį (komanda „soliteris“). Kaladei baigusis, kol dovanos nesurinktos, praneša arba perka
+    Soliteris. Kortas nuo stalo ima pagal tikslų planą (sol_plan: kiek dovanų dar tikėtina, žinant likusias kortas), tada
+    traukia iš kaladės pagal profilį (komanda „soliteris“). Kaladei baigusis, kol dovanos nesurinktos, praneša arba perka
     papildomų kortų (jei verta). Naują žaidimą pradeda tik nemokamai ir tik kai visos dovanos pasiektos.
     Deimantų niekada neleidžia: džokerio ir mokamo „Naujas žaidimas“ nespaudžia; moka tik smaragdais.
     """
@@ -435,6 +546,8 @@ def solitaire_task(page, path):
     taken = gifts = draws = spent = 0
     new_game_tried = False
     probed = False  # papildomų kortų pasirinkimas jau bandytas atidaryti be „Pirkti“ mygtuko
+    fresh = False     # ką tik ištraukta korta dar neįsiminta
+    given_up = False  # dovanų pasiekti nebeįmanoma, o nemokamas naujas žaidimas jau laukia
     stuck_ok = False  # kaladė tuščia, o papildomų kortų pirkti neverta / nepavyksta – galima naujas žaidimas
     st0 = page.evaluate(SOL_STATE_JS)
     d0 = (st0["drawn"] or {}).get("rank")
@@ -458,9 +571,16 @@ def solitaire_task(page, path):
         gifts_left = sol_unreached(cols)
         top = None if drawn.get("joker") else drawn.get("rank")
         can_play = on_table and not drawn.get("empty") and (top or drawn.get("joker"))
-        seq = sol_best_seq(cols, top) if can_play else []
-        if seq:
-            c = seq[0]
+        seen = sol_track(cols, drawn)
+        if fresh:   # ką tik ištraukta (skaitoma čia, kai atvertimo animacija jau baigta)
+            sol_note_drawn(drawn.get("rank"))
+            seen, fresh = ap.state["sol_seen"]["cards"], False
+        c = hope = None
+        if on_table and gifts_left:
+            one = sol_last_gift(st["zone"])
+            c, hope = sol_next(cols, top if can_play else SOL_NO_CARD, deck.get("left", 0), sol_odds(cols, seen),
+                               sol_after_deck(cols, seen, prof, one), one)
+        if c is not None:
             card = cols[c][-1]
             page.evaluate(SOL_TARGET_JS, [c, len(cols[c]) - 1])
             ap.click(page, "[data-ap-target]")
@@ -506,9 +626,15 @@ def solitaire_task(page, path):
             continue
         if on_table and gifts_left and deck.get("left", 0) > 0:
             price = deck.get("price")
-            paid_ok = (prof["draws"] == "smaragdai" and price and deck.get("emeralds")
+            # dovanų pasiekti beveik nebeįmanoma – smaragdai nešvaistomi; jei nemokamas žaidimas jau laukia, jis ir pradedamas
+            hopeless = bool(price) and hope is not None and hope * max(1, prof["gift_value"]) < price
+            ng = st["newGame"] or {}
+            if (hopeless and not new_game_tried and ng and not ng.get("paid")
+                    and (ng.get("freeText") or not ap.parse_timer(st["timer"]))):
+                stuck_ok = given_up = True
+            paid_ok = not hopeless and (prof["draws"] == "smaragdai" and price and deck.get("emeralds")
                        and price <= ap.SOL_DRAW_MAX_PRICE and sol_paid_draw_needed(st) and sol_can_spend(price))
-            if price == 0 or paid_ok:
+            if not given_up and (price == 0 or paid_ok):
                 flush()
                 ap.click(page, ".solitaire-draw-card-regular")
                 after = sol_wait_change(page, lambda a: (a["deck"] or {}).get("left", 0) < deck["left"], path)
@@ -517,9 +643,11 @@ def solitaire_task(page, path):
                     ap.click(page, ".solitaire-draw-card-regular")
                     after = sol_wait_change(page, lambda a: (a["deck"] or {}).get("left", 0) < deck["left"], path)
                 if after is None:
+                    ap.state.pop("sol_seen", None)
                     ap.log.warning("Soliteris: kortos iš kaladės ištraukti nepavyko – stabdoma.")
                     return 3600
                 draws += 1
+                fresh = True
                 ap.count("sol_draws", quiet=True)
                 if price:
                     spent += price
@@ -528,11 +656,14 @@ def solitaire_task(page, path):
                 ap.random_delay()
                 continue
             flush()
-            if price and prof["draws"] == "smaragdai" and not sol_paid_draw_needed(st):
+            if hopeless and not given_up:
+                ap.log.info("Soliteris: dovanų šioje lentoje pasiekti beveik nebeįmanoma – smaragdų nebeleidžiu.")
+            elif not given_up and price and prof["draws"] == "smaragdai" and not sol_paid_draw_needed(st):
                 rest = deck.get("left", 0)
                 ap.log.info("Soliteris: %s spėsiu ištraukti nemokamai iki naujo žaidimo – nepirksiu.",
                             ap.lt_plural(rest, f"likusią {rest} kortą", f"likusias {rest} kortas", f"likusias {rest} kortų"))
-            break  # laukiama nemokamo traukimo
+            if not given_up:
+                break  # laukiama nemokamo traukimo
         probe = (not deck.get("extra") and not deck.get("left") and on_table and gifts_left and not stuck_ok
                  and not probed)
         if on_table and gifts_left and (deck.get("extra") or probe) and not stuck_ok:
@@ -566,7 +697,8 @@ def solitaire_task(page, path):
                 break  # tik vienas bandymas per kartą
             new_game_tried = True
             flush()
-            why = "visos dovanos surinktos" if not gifts_left or not on_table else "kaladė baigėsi, pirkti neverta"
+            why = ("visos dovanos surinktos" if not gifts_left or not on_table else "dovanų nebepasiekti" if given_up
+                   else "kaladė baigėsi, pirkti neverta")
             ap.log.info("Soliteris: %s – pradedamas nemokamas naujas žaidimas („%s“).", why, ng.get("text"))
             old_key = sol_board_key(cols)
             ap.click(page, "[data-ap-newgame]")
@@ -602,9 +734,8 @@ def solitaire_task(page, path):
                 ap.log.warning("Soliteris: naujas žaidimas neprasidėjo%s – stabdoma.",
                             "" if confirmed else " (patvirtinimo lango nerasta)")
                 break
-            ap.state.pop("sol_commit", None)
             ap.count("sol_games")
-            stuck_ok = False
+            stuck_ok = given_up = False
             head = "naujas žaidimas"
             continue
         break
@@ -625,7 +756,8 @@ def solitaire_task(page, path):
             wait = ap.parse_timer(deck.get("timer"))
             if wait:
                 ap.log.info("Soliteris: nemokamas traukimas po %s", ap.fmt_duration(wait))
-                return wait + 20
+                game = ap.parse_timer(st["timer"])
+                return min(wait + 20, game + ap.COOLDOWN_BUFFER_SEC) if game else wait + 20
             return ap.SOL_FREE_DRAW_MIN * 60
         wait = ap.parse_timer(st["timer"])
         if wait:

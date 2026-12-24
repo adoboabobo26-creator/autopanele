@@ -20,6 +20,7 @@ import autopanele as ap   # bendros roboto funkcijos ir būsena
 FM_DAILY_EMERALDS = 250          # mados žurnalas: ne daugiau tiek smaragdų per parą („zurnalas <N>“; 0 – nežaisti)
 FM_EXTEND_BEFORE_MIN = 25        # pratęsti zonos laiką, kai liko mažiau nei tiek minučių (jei dar yra figūrų)
 FM_TRY_SEC = 20 * 60             # ėjimas atsistato maždaug kas tiek (tikslus laikas – iš žaidimo)
+FM_SAMPLES = 500                 # kiek kartų sudėliojamos figūros, skaičiuojant tikimybes
 FM_MAX_ACTIONS = 12              # saugiklis vienam apsilankymui
 FM_FIGURES = {
     1: [[1]], 2: [[1, 1]], 3: [[1, 1, 1]], 4: [[1, 1, 1, 1]], 5: [[1, 1, 1, 1, 1]],
@@ -67,8 +68,60 @@ def fm_density(n, empty, stars, completed, figures):
     return dens
 
 
+def fm_mask(n, cells):
+    return sum(1 << (r * n + c) for r, c in cells)
+
+
+def fm_halo(n, cells):
+    """Langeliai aplink figūrą (ir įstrižai): užbaigus figūrą žaidimas juos atidaro kaip tuščius – figūros niekada nesiliečia."""
+    return {(r + a, c + b) for r, c in cells for a in (-1, 0, 1) for b in (-1, 0, 1)
+            if 0 <= r + a < n and 0 <= c + b < n} - set(cells)
+
+
+def fm_odds(n, empty, stars, completed, figures, rng=random, samples=FM_SAMPLES):
+    """
+    Tikroji tikimybė, kad langelyje yra žvaigždė: daug kartų sudėliojamos visos likusios figūros taip, kad atitiktų viską,
+    kas jau atidaryta, ir nesiliestų. Kiekvienas išdėstymas sveriamas tiek, kiek pasirinkimų jį dedant buvo (kad nė vienas
+    nebūtų skaičiuojamas per dažnai). Tuščias žodynas – tokio išdėstymo nėra (duomenys kitokie, nei manyta).
+    """
+    star, blocked = fm_mask(n, stars), fm_mask(n, empty | completed)
+    order = sorted(figures, key=lambda f: -sum(map(sum, FM_FIGURES.get(f, [[1]]))))
+    places = {}
+    for f in set(order):
+        both = [(fm_mask(n, p), fm_mask(n, fm_halo(n, p))) for p in fm_placements(f, n, empty, completed)]
+        places[f] = [(p, h) for p, h in both if not p & blocked and not h & star]
+    total, found = 0.0, {}
+    for _ in range(samples):
+        left, used, near, weight, open_stars = list(order), 0, 0, 1.0, star
+        while left:
+            if open_stars:   # pirma – figūros, kurioms priklauso jau rastos žvaigždės
+                first = open_stars & -open_stars
+                options = [(i, p, h) for i, f in enumerate(left) for p, h in places[f]
+                           if p & first and not p & near and not p & used]
+            else:
+                options = [(0, p, h) for p, h in places[left[0]] if not p & near and not p & used and not p & star]
+            if not options:
+                weight = 0
+                break
+            i, p, h = options[rng.randrange(len(options))]
+            weight *= len(options)
+            left.pop(i)
+            used, near, open_stars = used | p, near | h, open_stars & ~p
+        if weight and not open_stars:
+            total += weight
+            found[used & ~star] = found.get(used & ~star, 0) + weight
+    odds = {}
+    for cells, weight in found.items():
+        while cells:
+            bit = cells & -cells
+            cell = divmod(bit.bit_length() - 1, n)
+            odds[cell] = odds.get(cell, 0) + weight / total
+            cells ^= bit
+    return odds
+
+
 def fm_choose(n, empty, stars, completed, figures):
-    dens = fm_density(n, empty, stars, completed, figures)
+    dens = fm_odds(n, empty, stars, completed, figures) or fm_density(n, empty, stars, completed, figures)
     if not dens:
         return None, dens
     top = max(dens.values())
@@ -314,11 +367,14 @@ def _fashion_magazine(page, path, spy):
              fm_extend_price_text(zi))
     if not figures:
         return 5 * 60  # zona baigta – netrukus kita
-    wait = (max(0, nxt) + max(0, mx - tries - 1) * FM_TRY_SEC + 30) if nxt else FM_TRY_SEC
-    wait = max(120, min(wait, 60 * 60))
-    if left > 0:
-        wait = min(wait, max(120, left - FM_EXTEND_BEFORE_MIN * 60 + 60))
-    return wait
+    return fm_wait(zi, tries, mx, max(0, nxt), left)
+
+
+def fm_wait(zi, tries, mx, nxt, left):
+    """Kada grįžti: kol ėjimai dar ne pilni; zonos pabaigoje – pratęsti laiko arba panaudoti paskutinių ėjimų."""
+    if left > 0 and fm_extend_reserve(zi):   # laiką dar galima pratęsti
+        return max(120, min(ap.tries_wait(tries, mx, nxt, FM_TRY_SEC), left - FM_EXTEND_BEFORE_MIN * 60 + 60))
+    return max(120, ap.tries_wait(tries, mx, nxt, FM_TRY_SEC, left if left > 0 else None))
 
 
 def fm_time_left(zi):

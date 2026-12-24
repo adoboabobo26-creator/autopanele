@@ -115,7 +115,7 @@ def _slot(page, path, spy):
     got = _slot_buy_boxes(page, path, spy, info, coins, credits0)
     if got is False:
         return 12 * 3600
-    # 3) kitas kartas – kai gyvybės vėl pilnos (jos nekaupiamos virš maksimumo)
+    # 3) kitas kartas – kol gyvybės dar ne pilnos (jos nekaupiamos virš maksimumo)
     have = int(tries.get("emerald_tries_amount") or 0)
     mx = int(tries.get("max_emerald_tries_amount") or 5)
     nxt = int(tries.get("time_until_regenerate_emerald_try") or SLOT_TRY_SEC)
@@ -123,7 +123,12 @@ def _slot(page, path, spy):
         if slot_spent_today() + 3 > slot_daily_limit() or slot_daily_limit() == 0:
             return 3 * 3600  # paros limitas išnaudotas – patikrinama vėliau
         return 30 * 60
-    return nxt + max(0, mx - have - 1) * SLOT_TRY_SEC + ap.COOLDOWN_BUFFER_SEC
+    return slot_wait(have, mx, nxt)
+
+
+def slot_wait(have, mx, nxt):
+    """Grįžtama, kai iki pilnų trūksta vienos gyvybės – pilnos jos nebesikaupia."""
+    return nxt + max(0, mx - have - 2) * SLOT_TRY_SEC + ap.COOLDOWN_BUFFER_SEC
 
 
 def _slot_buy_boxes(page, path, spy, info, coins, credits0):

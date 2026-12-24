@@ -68,23 +68,37 @@ def mm_cell_value(marked, cell):
     return value
 
 
+# Juokdariai žaidime yra, bet per 132 įrašytus sukimus (660 skaičių) neiškrito nė vienas. Anksčiau manyta, kad jų – 2 iš 17,
+# todėl tikimybės buvo išpūstos (63 % vietoj 28 %) ir veltui leista arenos energija.
+MM_ROLLS_KNOWN = 660
+
+
+def mm_joker_rate():
+    n, jokers = ap.state.get("mm_rolls") or (0, 0)
+    return (jokers + 1) / (n + MM_ROLLS_KNOWN + 2)
+
+
+def mm_note_rolls(shown):
+    """Įsimena, kiek skaičių ir juokdarių iškrito – iš to skaičiuojamos tikimybės."""
+    n, jokers = ap.state.get("mm_rolls") or (0, 0)
+    ap.state["mm_rolls"] = [n + len(shown), jokers + sum(x < 0 for x in shown)]
+    ap.save_state()
+
+
 def mm_line_chance(cells, samples=3000):
-    """Simuliacija: tikimybė, kad vienas sukimas užbaigs bent vieną naują liniją (stulpelyje 15 skaičių + 2 juokdariai)."""
+    """Simuliacija: tikimybė, kad vienas sukimas užbaigs bent vieną naują liniją (stulpelyje 15 skaičių, retkarčiais juokdarys)."""
     marked0 = {c["i"] for c in cells if c["marked"]}
     nums = {c["i"]: c["n"] for c in cells if not c["marked"]}
     done0 = sum(all(x in marked0 for x in ln) for ln in MM_LINES)
-    hit = 0
+    hit, joker = 0, mm_joker_rate()
     for _ in range(samples):
         marked = set(marked0)
         jokers = []
         for col in range(5):
-            r = random.randrange(17)
-            if r == 15:
-                jokers.append(col)       # sidabrinis – tik šiame stulpelyje
-            elif r == 16:
-                jokers.append(None)      # auksinis – bet kur
+            if random.random() < joker:
+                jokers.append(random.choice((col, None)))   # sidabrinis – tik šiame stulpelyje, auksinis – bet kur
             else:
-                n = col * 15 + 1 + r
+                n = col * 15 + 1 + random.randrange(15)
                 marked |= {i for i, v in nums.items() if v == n and i % 5 == col}
         for j in sorted(jokers, key=lambda x: x is None):
             cand = [i for i in range(25) if i not in marked and (j is None or i % 5 == j)]
@@ -260,6 +274,7 @@ def fashion_machine_task(page):
             mm_add_spent(btn["price"])
             ap.count("mm_dollars", btn["price"], quiet=True)
         shown = [n for n in new["nums"] if n]
+        mm_note_rolls(shown)
         ap.count("mm_spins", note=f'{ {"free": "nemokamas", "dollars": "už dolerius", "energy": "už energiją"}[btn["kind"]] }: '
                                + ", ".join("sidabrinis juokdarys" if n == -1 else "auksinis juokdarys" if n == -2 else str(n)
                                            for n in shown))
@@ -280,7 +295,7 @@ def fashion_machine_task(page):
     lines_now = sum(end["lines"])
     if lines_now > lines_before:
         ap.count("mm_lines", lines_now - lines_before)
-    left = sum(1 for c in end["cells"] if not c["marked"])
+    left, fresh = sum(1 for c in end["cells"] if not c["marked"]), False
     ng = end["newGame"]
     # nauja lenta – tik nemokama ir tik kai nemokami (ir, jei leista, doleriniai) sukimai išnaudoti
     spins_left = [x for x in end["spins"] if x["kind"] == "free" or (x["kind"] == "dollars" and "dollars" in allowed
@@ -300,11 +315,14 @@ def fashion_machine_task(page):
                 break
         if changed:
             ap.count("mm_boards")
+            fresh = True
         else:
             ap.log.warning("Mados mašina: nauja lenta neprasidėjo.")
     ap.log.info("Mados mašina: sukimų %d%s, pažymėta %d (juokdarių %d), linijų %d/13, nepažymėtų langelių %d (%s).",
              spins, f" (išleista ${ap.fmt(spent)})" if spent else "", marked, jokers, lines_now, left,
              MM_MODE_TEXT.get(mode, mode))
+    if fresh:
+        return 90   # sukimai gaunami su nauja lenta – sukama iš karto (anksčiau laukta 4 val., ir išjungus kompiuterį jie dingdavo)
     # nemokami sukimai greičiausiai atsinaujina kartą per parą – grįžtama po paros pradžios (bet ne vėliau nei po 4 val.)
     return max(60, min(ap.next_reset_ts() - time.time(), 4 * 3600))
 

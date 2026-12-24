@@ -325,12 +325,13 @@ GRID_MAX_PRICE = 1               # mokėti ne daugiau tiek smaragdų už langel�
 GRID_MAX_PER_ROUND = 5           # ne daugiau tiek langelių per vieną kartą
 TELEPORT_ZONE = "viena"          # kur keliauti: "viena" – po vieną zoną iki galo (labiausiai pradėta; už užbaigtą zoną – priedas),
                                  # "lygiai" – mažiausiai surinkta zona, "pirma" – pirma nesurinkta. Užrakintos zonos praleidžiamos.
+ZONE_LAST_VISIT_SEC = 150        # į zoną paskutinį kartą ateinama likus tiek sekundžių iki jos pabaigos
 TELEPORT_TRAVEL_AFTER = 0        # nemokamai keliauti tik po tiek valandos (kad 8 val. zonoje būtų, kai kompiuteris įjungtas)
 MAP_DAILY_EMERALDS = 300         # žemėlapis: ne daugiau tiek smaragdų per parą (keičiama komanda „zemelapis <N>“; 0 – nežaisti)
 MAP_MAX_PRICE = 2                # žemėlapis: langelis – ne brangiau nei tiek smaragdų (be bandymų kaina būna deimantais – tada nespaudžiama)
 MAP_TRY_SEC = 600                # žemėlapis: bandymas atsistato kas 10 min. (daugiausiai 5)
 SOL_MAX_STEPS = 150              # soliteris: saugiklis – daugiausiai tiek veiksmų per kartą
-SOL_FREE_DRAW_MIN = 15           # soliteris: nemokamas traukimas kas tiek minučių
+SOL_FREE_DRAW_MIN = 20           # soliteris: nemokamas traukimas kas tiek minučių
 SOL_DRAW_MAX_PRICE = 2           # soliteris: mokamas traukimas – ne brangiau nei tiek smaragdų
 GIFTS_DAILY_EMERALDS = 200       # dovanos: ne daugiau tiek smaragdų per parą dovanoms pirkti / atidaryti (keičiama „dovanos <N>“; 0 – nepirkti)
 EMERALD_RESERVE = 500           # bendras smaragdų rezervas: renginiai ir skambučiai neišleidžia žemiau šios ribos („rezervas <N>“)
@@ -339,7 +340,6 @@ GIFTS_LAST_HOURS = 6             # dovanos: paskutinėmis renginio valandomis li
 FLASHBACK_PLAYABLE = ("teleport", "map", "solitaire", "gifts", "fashion_magazine", "dice", "blocks", "slot", "board", "memory")  # kartojami renginiai, kuriuos robotas moka žaisti
 SOL_DAILY_EMERALDS = 300         # soliteris: saugiklis – ne daugiau tiek smaragdų per parą (traukimai + papildomos kortos)
 SOL_SEARCH_LIMIT = 20000        # soliteris: saugiklis – daugiausiai tiek padėčių perrenkama vienam ėjimui (kad nepakibtų)
-SOL_ROLLOUTS = 300               # soliteris: kiek kartų simuliuoti, vertinant papildomų kortų pirkimą
 CARDS_NIGHT_END = 9               # laimingosios kortos: naktį (iki tiek val.) tikrinti kas 2 val., dieną – laukti vidurnakčio
 CARDS_MAX_PER_VISIT = 20         # saugiklis: daugiausiai tiek kortų per vieną kartą
 BF_CALL_EMERALDS_PER_DAY = 0     # vaikinas: numatyta – neskambinti; keičiama komanda „vaikinas <smaragdų per parą>“ (10 = 1 širdelė)
@@ -682,10 +682,10 @@ def sol_profile_text():
 
 
 SOL_QUESTION = """Soliteris – kaip žaisti? Dabar: {now}.
-    soliteris nemokamai   – traukti tik nemokamai (kas ~15 min.)
+    soliteris nemokamai   – traukti tik nemokamai (kas ~20 min.)
     soliteris smaragdai   – traukti nemokamai, o kortas, kurių nespėtų iki kito nemokamo žaidimo, – po 2 smaragdus
-    soliteris pirkti 100  – kaladei baigusis, kol dovanos nesurinktos, pirkti papildomų kortų (5 už 15, 10 už 25),
-                            jei pagal skaičiavimą viena dovana vidutiniškai kainuoja ne daugiau nei 100 smaragdų
+    soliteris pirkti 100  – kaladei baigusis, kol dovanos nesurinktos, pirkti papildomų kortų (5 už 15 arba 10 už 25),
+                            jei pagal skaičiavimą viena dovana (su traukimais) vidutiniškai kainuoja ne daugiau nei 100 smaragdų
     soliteris pranešti    – vietoj pirkimo pranešti tau (Discord ir terminale)"""
 
 
@@ -4280,27 +4280,35 @@ def square_kind(classes):
 
 
 def tp_weights():
-    """Kaimynų svoriai, pakoreguoti pagal sukauptą statistiką (state['tp_stats']); numatyta – švelni pirmenybė."""
-    w = {"warm": 1.0, "found": 0.5, "cold": -0.3}
+    """
+    Kaimynų svoriai, pakoreguoti pagal sukauptą statistiką (state['tp_stats']). Numatytieji – iš 93 tikrai atidarytų
+    langelių (2026-12-24): įstrižai nuo rasto daikto daiktas būna 48 %, šalia jo – 42 %, kitur – 27 %, o prie „miss“ – 0 iš 15.
+    """
+    w = {"warm": -0.8, "diag": 0.45, "orth": 0.25, "cold": 0.0}
     st = state.get("tp_stats") or {}
     base = st.get("all", [0, 0])                     # [atidaryta, rasta]
     if base[0] >= 30:
         rate = base[1] / base[0]
-        for kind in ("warm", "found", "cold"):
+        for kind in w:
             n, hits = st.get(kind, [0, 0])
             if n >= 15 and rate > 0:
                 w[kind] = max(-1.0, min(2.0, (hits / n - rate) / rate))   # santykinis pranašumas
     return w
 
 
+def tp_near(kind, dr, dc):
+    """Kaimyno rūšis svoriams: rastas daiktas skiriamas į esantį įstrižai („diag“) ir šalia („orth“)."""
+    return ("diag" if dr and dc else "orth") if kind == "found" else kind
+
+
 def choose_square(cols, kinds, weights=None):
     """
     Kuris neatidarytas langelis atidaromas. Visada grąžina langelį, jei tokių yra (bandymai nešvaistomi).
-    Balas = 1 + svoriai už kaimynus („miss“ – šilta, rastas daiktas – daiktai gali būti šalia, „empty“ – šiek tiek
-    vėsiau). Svoriai pasitikslina pagal tikrą statistiką (tp_weights). Lygiems – atsitiktinai, kad nebūtų šablono.
+    Balas = 1 + svoriai už kaimynus („miss“ – šalia daiktų nebūna, rastas daiktas – kiti dažnai būna šalia, ypač
+    įstrižai). Svoriai pasitikslina pagal tikrą statistiką (tp_weights). Lygiems – atsitiktinai, kad nebūtų šablono.
     """
     n = len(kinds)
-    weights = weights or {"warm": 1.0, "found": 0.5, "cold": -0.3}
+    weights = weights or tp_weights()
 
     def neighbours(i):
         r, c = divmod(i, cols)
@@ -4308,14 +4316,14 @@ def choose_square(cols, kinds, weights=None):
             for dc in (-1, 0, 1):
                 rr, cc = r + dr, c + dc
                 if (dr or dc) and 0 <= cc < cols and rr >= 0 and rr * cols + cc < n:
-                    yield rr * cols + cc
+                    yield tp_near(kinds[rr * cols + cc], dr, dc)
 
     candidates = [i for i, k in enumerate(kinds) if k in ("closed", "hint")]
     if not candidates:
         return None
 
     def score(i):
-        return 1 + sum(weights.get(kinds[j], 0) for j in neighbours(i))
+        return 1 + sum(weights.get(kind, 0) for kind in neighbours(i))
 
     top = max(score(i) for i in candidates)
     return random.choice([i for i in candidates if abs(score(i) - top) < 1e-9])
@@ -4325,9 +4333,9 @@ def tp_features(cols, kinds, i):
     """Kokių kaimynų turi langelis (statistikai)."""
     n = len(kinds)
     r, c = divmod(i, cols)
-    near = {kinds[rr * cols + cc] for rr in (r - 1, r, r + 1) for cc in (c - 1, c, c + 1)
+    near = {tp_near(kinds[rr * cols + cc], rr - r, cc - c) for rr in (r - 1, r, r + 1) for cc in (c - 1, c, c + 1)
             if (rr, cc) != (r, c) and 0 <= cc < cols and rr >= 0 and rr * cols + cc < n}
-    return [k for k in ("warm", "found", "cold") if k in near]
+    return [k for k in ("warm", "diag", "orth", "cold") if k in near]
 
 
 def tp_record(features, found):
@@ -4907,16 +4915,26 @@ def play_zone(page):
              info.get("tries") if info.get("tries") is not None else "?", info.get("max_tries") or "?",
              f", kitas po {fmt_duration(next_try)}" if next_try else "",
              f", zonoje liko {fmt_duration(stay)}" if stay else "")
-    # Ateiti, kai bandymai beveik pilni (pilni jie nebeatsistato), bet ne rečiau nei kas valandą
-    tries, mx = info.get("tries"), info.get("max_tries")
-    per_try = 20 * 60
-    if next_try and tries is not None and mx:
-        wait = next_try + max(0, mx - tries - 1) * per_try + 30
+    return tries_wait(info.get("tries"), info.get("max_tries"), next_try, 20 * 60, stay)
+
+
+def tries_wait(tries, mx, next_try, per_try, stay=None):
+    """
+    Kada grįžti prie renginio, kuriame bandymai atsistato po vieną. Ateinama, kai iki pilnų trūksta vieno: pilni jie
+    nebeatsistato, tad kiekviena minutė su pilnais bandymais prarasta (2026-12-24: 24 langeliai per kelionę vietoj 27).
+    stay – kiek dar atidaryta zona: paskutinį kartą ateinama prieš pat jos pabaigą, kad neliktų nepanaudoto bandymo.
+    """
+    if not next_try:
+        wait = per_try
+    elif tries is None or not mx:
+        wait = next_try + 30
     else:
-        wait = next_try + 30 if next_try else 20 * 60
+        wait = next_try + max(0, mx - tries - 2) * per_try + 30
     wait = max(60, min(wait, 60 * 60))
-    if stay and stay < wait:
-        wait = stay + COOLDOWN_BUFFER_SEC  # zonos laikas baigsis anksčiau – tada tikrinsime kelionę
+    if stay and wait > stay - ZONE_LAST_VISIT_SEC:
+        last = stay - ZONE_LAST_VISIT_SEC
+        # prieš pabaigą dar spės atsistatyti bent vienas bandymas – ateinama tada; kitaip – kai zona jau uždaryta
+        return last if next_try and last > next_try + 30 else stay + COOLDOWN_BUFFER_SEC
     return wait
 
 
@@ -5151,7 +5169,7 @@ def fm_credits(page):
 
 from renginiai.mados_zurnalas import (  # noqa: E402,F401
     FM_DAILY_EMERALDS, FM_EXTEND_BEFORE_MIN, FM_TRY_SEC, FM_MAX_ACTIONS, FM_FIGURES, FM_SQUARE_SEL, fm_orientations,
-    fm_placements, fm_density, fm_choose, fm_booster_target, fm_spent_today, fm_add_spent, fm_daily_limit, fm_parse,
+    fm_placements, fm_density, fm_odds, fm_choose, fm_wait, fm_booster_target, fm_spent_today, fm_add_spent, fm_daily_limit, fm_parse,
     fm_figures_left, fm_drag, FM_ENTER_TIMEOUT, fm_enter_button, fashion_magazine_task, _fashion_magazine,
     fm_time_left, fm_extend_reserve, fm_extend_price_text, fm_extend_note, FM_EXTEND_CONFIRM_JS, fm_extend,
     fm_after_open,
@@ -5459,7 +5477,7 @@ from renginiai.zemelapis import (  # noqa: E402,F401
 from renginiai.soliteris import (  # noqa: E402,F401
     SOL_STATE_JS, SOL_TARGET_JS, sol_wait_change, sol_zone_switched, sol_wait_dealt, SOL_STALL_ALERT_H,
     sol_watchdog, sol_rank, sol_unreached, sol_best_seq, SOL_PACKS_JS, SOL_NEWGAME_CONFIRM_JS, SOL_PACKS_DEFAULT,
-    sol_estimate, sol_spent_today, sol_spend, sol_daily_limit, sol_can_spend, sol_board_key, sol_paid_draw_needed,
+    sol_track, sol_note_drawn, sol_odds, sol_plan, sol_next, sol_rate_packs, sol_last_gift, sol_spent_today, sol_spend, sol_daily_limit, sol_can_spend, sol_board_key, sol_paid_draw_needed,
     sol_open_packs, sol_buy_pack, sol_out_of_cards, solitaire_task,
 )
 
