@@ -2,4 +2,4 @@ Soliteris žaidžiamas protingiau: robotas įsimena matytas kortas, žino, kokio
 Pradžios lange – vykstančių renginių lentos: matai soliterio kortas, atidarytus langelius, kiek surinkta ir kiek liko laiko.
 Teleportacijos ir mados žurnalo bandymai nebeprarandami: robotas grįžta prieš jiems prisipildant ir dar kartą prieš pat zonos pabaigą.
 Mados žurnale langeliai renkami tiksliau, o mados mašina nebeleidžia arenos energijos, kai laimėti mažai vilties.
-Ramesnis ir aiškesnis langas: nustatymai telpa per pusę trumpesniame puslapyje, veiklos sąraše – tik tai, kas svarbu.
+Ramesnis ir aiškesnis langas: nustatymai išdėstyti per visą plotį, veiklos sąraše – tik tai, kas svarbu.
