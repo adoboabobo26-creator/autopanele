@@ -3,14 +3,18 @@ import math
 import re
 import time
 from datetime import date, timedelta
-from PySide6.QtCore import Qt, QRectF
+from PySide6.QtCore import Qt, QRect, QRectF
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QWidget, QLabel, QGridLayout, QSpinBox, QComboBox,
                               QPlainTextEdit, QTableWidget, QTableWidgetItem, QStackedWidget,
                               QAbstractItemView, QSizePolicy, QLineEdit, QStyledItemDelegate)
+import autopanele_info as info
+import autopanele_istorija as H
 import autopanele_moduliai as M
-from autopanele_qt_ui import (P, IGNORE, Scroll, Graph, Switch, Elided, Symbol, Tile, box, row, frame,
-                               label, button, check, compact, full, icon as symbol_icon)
+from autopanele_qt_ui import (P, IGNORE, Scroll, Graph, Switch, Elided, Symbol, Tile, HOVER, box, row, frame, explain,
+                               explain_text, label, button, check, compact, full, icon as symbol_icon)
+
+from autopanele_qt_istorija import Away, Chase, Collection, Overview, WeekDialog
 
 # Modulių piktogramos (vieno stiliaus, piešiamos pačios programos) ir jų spalvos pagal grupę
 SIGNS = {"dvikovos":"swords","konkursas":"crown","prizai":"trophy","dienos_prizai":"gift","dienos_uzduotys":"quest",
@@ -88,7 +92,7 @@ def presets(parent, app, details=False):
         layout = frame(items, stretch=1) if details else items
         b = button(layout," "+preset["name"],lambda p=preset:app.use_preset(p),"small",
                    PRESET_SIGNS.get(preset["id"],"sparkle"),True)
-        b.setToolTip(preset["desc"])
+        explain_text(b,preset["name"],preset["desc"])
         app.presets.append((preset["id"],b))
         if details:
             label(layout,preset["desc"],wrap=True)
@@ -140,7 +144,6 @@ class Number(QLabel):
 
     def setText(self, text):
         super().setText(text)
-        self.setToolTip(text)
         self.fit()
 
     def resizeEvent(self, event):
@@ -157,7 +160,25 @@ class Upcoming(QWidget):
         self.rows = []
         self.setMinimumHeight(self.ROW*3)
         self.setSizePolicy(IGNORE,IGNORE)
+        self.setMouseTracking(True)
+        self.hover, self.about = None, lambda i:None
         layout.addWidget(self,1)
+
+    def mouseMoveEvent(self, e):
+        i = int(e.position().y()//self.ROW)
+        i = i if i<min(len(self.rows),self.height()//self.ROW) else None
+        if i!=self.hover:
+            self.hover = i
+            if i is None:
+                HOVER.unpeek()
+            else:
+                HOVER.peek(self,QRect(0,i*self.ROW,self.width(),self.ROW-3),self.about(i))
+            self.update()
+
+    def leaveEvent(self, e):
+        self.hover = None
+        HOVER.unpeek()
+        self.update()
 
     def show_rows(self, rows):
         if rows!=self.rows:
@@ -175,9 +196,9 @@ class Upcoming(QWidget):
         for i,(sign,title,when,tone) in enumerate(self.rows[:self.height()//self.ROW]):
             y = i*self.ROW
             first = i==0
-            if first:
+            if first or i==self.hover:
                 shade = QColor(P[tone])
-                shade.setAlpha(30)
+                shade.setAlpha(30 if first else 18)
                 p.setPen(Qt.NoPen)
                 p.setBrush(shade)
                 p.drawRoundedRect(QRectF(0,y,w,self.ROW-3),9,9)
@@ -199,6 +220,8 @@ class Dashboard(QWidget):
         super().__init__()
         self.app = app
         outer = box(self)
+        self.away = Away(outer)
+        self.chase = Chase(outer)
         header = row(outer,9)
         self.cards = {}
         for key,title,metric,tint,sign in [
@@ -207,17 +230,19 @@ class Dashboard(QWidget):
                 ("diamonds","Deimantai","earn_diamonds","sky","diamond"),
                 ("arena","Arena",None,"primary","swords"),("bp","Konkursas",None,"violet","crown")]:
             card = frame(header,pad=(11,10,11,9),stretch=1,gap=5)
+            explain(card.parentWidget(),lambda k=key:info.stat(app.ap,k))
             top = row(card,6)
             Symbol(top,sign,tint,22)
             name = label(top,title,stretch=1)
             value = Number(card)
             if not metric:
                 card.addSpacing(23)
-            chart = Graph(card,tint,32 if metric else 9)
+            chart = Graph(card,tint,32 if metric else 9,name="Patirtis" if key=="level" else title)
             cap = Elided(card)
+            cap.quiet = True
             self.cards[key] = name,value,chart,cap,metric
         main = row(outer,11)
-        outer.setStretch(1,1)
+        outer.setStretchFactor(main,1)
         left = box()
         main.addLayout(left,1)
         menu = row(left,5)
@@ -236,18 +261,19 @@ class Dashboard(QWidget):
                 icon,name,desc = M.MODULES[key]
                 tile = frame(grid,pad=(9,4,12,4),kind=Tile,name="tile")
                 widget = tile.parentWidget()
-                widget.setToolTip(desc)
+                explain(widget,lambda k=key:info.module(app.ap,k,self.tiles[k].text(),SIGNS.get(k,""),TONES[k]),450)
                 widgets.append(widget)
                 line = row(tile,6)
                 sign = Symbol(line,SIGNS.get(key,"sparkle"),TONES[key],26)
                 line.addSpacing(3)
                 label(line,name,"module").setFixedWidth(156)
-                info = Elided(line)
+                status = Elided(line)
+                status.quiet = True
                 if key in M.FIELDS:
                     button(line,"",lambda m=key:app.navigate("settings",m),"action","gear").setToolTip("Nustatymai ir ribos")
                 button(line,"",lambda m=key:app.run_module_now(m),"action","play").setToolTip("Paleisti dabar")
                 toggle(line,app,key)
-                self.tiles[key] = info
+                self.tiles[key] = status
                 self.rows[key] = widget,sign
             self.grids.append((grid,widgets))
         menu.addStretch()
@@ -268,6 +294,7 @@ class Dashboard(QWidget):
         up = frame(aside,stretch=1)
         label(up,"Toliau","bold")
         self.upcoming = Upcoming(up)
+        self.upcoming.about = lambda i:info.upcoming(app.ap,self.order[i],SIGNS.get(self.order[i],""),TONES[self.order[i]])
         live = frame(aside,stretch=1)
         head = row(live)
         label(head,"Veikla","bold",1)
@@ -295,6 +322,10 @@ class Dashboard(QWidget):
 
     def refresh(self):
         ap = self.app.ap
+        stats,today = H.frozen(ap.stats),ap.game_day()
+        goal = H.chase(stats,today,(ap.state.get("arena_streak") or {}).get("cur",0) or 0)
+        self.chase.about = lambda:goal and info.chase(stats,today,goal)
+        self.chase.put(goal)
         days = history(ap,14)
         for key,(title,value,graph,cap,metric) in self.cards.items():
             v = ap.header.get(key)
@@ -307,7 +338,6 @@ class Dashboard(QWidget):
                 graph.series(data)
                 total = sum(v for _,v,_ in data)
                 cap.setText(f"+{compact(total)} /14 d." if total else "14 d. dar nieko")
-                cap.setToolTip("Uždirbta per paskutines 14 dienų")
             elif isinstance(v,dict) and v.get("max"):
                 frac = (v.get("now") or 0)/v["max"]
                 text = f'{v.get("now")} / {v["max"]}'
@@ -323,7 +353,7 @@ class Dashboard(QWidget):
         enabled = set(self.app.cfg["enabled"])
         found = re.match(r"vykdoma užduotis „(.+)“",str(ctl.status))
         working = found[1] if found and not ctl.paused and not ctl.takeover and not self.app.bot_done else None
-        for key,info in self.tiles.items():
+        for key,status in self.tiles.items():
             tile,sign = self.rows[key]
             tile.set_running(key==working and self.isVisible() and self.app.awake())
             sign.set_tone(TONES[key] if key in enabled else "faint")
@@ -346,10 +376,11 @@ class Dashboard(QWidget):
             n = sum((days[-1][1] or {}).get(k,0) or 0 for k in keys)
             if n and key in enabled:
                 text += f"  ·  Šiandien {compact(n)} {unit}"
-            info.setText(text)
+            status.setText(text)
         tasks = sorted(((ts,k) for k,ts in ap.schedule.copy().items() if k==working or ts and k in enabled),
                        key=lambda t:(t[1]!=working,t))
         rows = []
+        self.order = [key for _,key in tasks[:12]]
         for i,(ts,key) in enumerate(tasks[:12]):
             left = ts-now
             if key==working:
@@ -537,18 +568,31 @@ class Stats(QWidget):
         layout = box(self)
         head = row(layout)
         self.ranges = {n:button(head,f"{n} d.",lambda d=n:self.select(days=d),"small",check=True) for n in (7,30,90)}
+        self.week = button(head," Savaitės kortelė",lambda:WeekDialog(app).exec(),"small","gift")
+        explain_text(self.week,"Savaitės kortelė","Paveikslėlis su svarbiausiais savaitės skaičiais. Galima nukopijuoti ir nusiųsti draugams")
         head.addStretch()
-        self.views = [button(head,t,lambda v=i:self.select(view=v),"small",check=True)
-                      for i,t in enumerate(("Apžvalga","Grafikai","Lentelė","Renginiai"))]
+        self.views = []
+        for i,name,text in ((0,"Apžvalga","Kas įdomiausio nutiko: dienos istorija, dvikovos ir kalendorius"),
+                            (4,"Ženkliukai","Visi pelnyti ir dar laukiantys ženkliukai"),
+                            (1,"Grafikai","Kiekvienas skaičius diena po dienos"),
+                            (2,"Lentelė","Visos dienos lentelėje, galima rikiuoti pagal stulpelį"),
+                            (3,"Renginiai","Kiek smaragdų išleista kiekvienam renginiui ir kas gauta")):
+            b = button(head,name,lambda v=i:self.select(view=v),"small",check=True)
+            explain_text(b,name,text)
+            self.views.append((i,b))
         self.stack = QStackedWidget()
         layout.addWidget(self.stack,1)
-        overview = QWidget()
-        self.stack.addWidget(overview)
-        body = Scroll(box(overview)).content
+        story = QWidget()
+        self.stack.addWidget(story)
+        self.overview = Overview(Scroll(box(story)).content,app,lambda:self.select(view=4))
+        charts = QWidget()
+        self.stack.addWidget(charts)
+        body = Scroll(box(charts)).content
         cards = row(body)
         self.values = []
         for i,(_,name,_,_) in enumerate(self.metrics):
             card = frame(cards,pad=10,stretch=1)
+            explain(card.parentWidget(),lambda k=("dollars","emeralds","arena","bp")[i]:info.stat(app.ap,k))
             b = button(card," "+name,lambda k=i:self.select(metric=k),"small",("coin","gem","swords","crown")[i],True)
             self.values.append((b,label(card,"–","value"),label(card,wrap=True)))
         feature = frame(body)
@@ -557,22 +601,14 @@ class Stats(QWidget):
         self.record = label(line)
         self.trend = Graph(feature,"gold",194,True)
         self.hint = label(feature)
-        awards = row(body)
-        self.awards = []
-        for name in ("Ilgiausia veiklos serija","Įvykdyta užduočių","Surinkta patirties"):
-            card = frame(awards,stretch=1)
-            label(card,name,wrap=True)
-            self.awards.append(label(card,"–","bold"))
-        charts = QWidget()
-        self.stack.addWidget(charts)
         grid = QGridLayout()
-        Scroll(box(charts)).content.addLayout(grid)
+        body.addLayout(grid)
         self.charts = []
         for i,(_,title,_,_) in enumerate(M.CHARTS):
             card = frame(grid)
             grid.addWidget(card.parentWidget(),i//2,i%2)
             label(card,title,"bold")
-            self.charts.append((label(card),Graph(card,self.colors[i],120)))
+            self.charts.append((label(card),Graph(card,self.colors[i],120,name=title)))
         self.table = QTableWidget(0,len(M.CHARTS)+1)
         self.table.setHorizontalHeaderLabels(["Diena"]+[v[1] for v in M.CHARTS])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -590,6 +626,9 @@ class Stats(QWidget):
         self.events.setShowGrid(False)
         self.events.verticalHeader().hide()
         self.stack.addWidget(self.events)
+        badges = QWidget()
+        self.stack.addWidget(badges)
+        self.collection = Collection(Scroll(box(badges)).content,app)
 
     def show_events(self):
         rows = self.app.ap.event_profit()
@@ -614,8 +653,17 @@ class Stats(QWidget):
         view = self.stack.currentIndex()
         for d,b in self.ranges.items():
             check(b,d==self.days)
-        for i,b in enumerate(self.views):
+        for i,b in self.views:
             check(b,i==view)
+        for b in self.ranges.values():      # laikotarpis svarbus tik grafikams ir lentelei
+            b.setVisible(view in (1,2))
+        self.week.setVisible(view==0)
+        if view==0:
+            self.overview.refresh()
+            return
+        if view==4:
+            self.collection.refresh()
+            return
         if view==3:
             self.show_events()
             return
@@ -640,12 +688,6 @@ class Stats(QWidget):
         def series(k,extra):
             return [(d,(r.get(k,0) or 0) if r is not None else None,
                      "iš "+full(r.get(extra,0)) if r and extra else "") for d,r in rows]
-        if view==1:
-            for (key,_,_,extra),(caption,graph) in zip(M.CHARTS,self.charts):
-                graph.series(series(key,extra))
-                day,val,_ = max(graph.data,key=lambda v:v[1] or 0)
-                caption.setText("Iš viso "+compact(total(key))+(f"   ·   ★ {day}   {compact(val)}" if val else ""))
-            return
         count = sum(r is not None for _,r in rows)
         for i,((key,_,color,games),(b,value,note)) in enumerate(zip(self.metrics,self.values)):
             check(b,i==self.metric_index)
@@ -661,18 +703,17 @@ class Stats(QWidget):
         key,_,color,extra = self.metrics[self.metric_index]
         self.title.setText(next(name for k,name,*_ in M.CHARTS if k==key)+" per dieną")
         self.trend.color = color
+        self.trend.name = self.metrics[self.metric_index][1]
         self.trend.series(series(key,extra))
         self.trend.update()
         day,value,_ = max(self.trend.data,key=lambda v:v[1] or 0)
         self.record.setText(f"★  Rekordas  ·  {day}    {full(value)}" if value else "")
         self.record.setStyleSheet("color:"+P[color])
         self.hint.setText(f"Dienų su įrašais {count} iš {self.days}    ·    Pasirink kortelę viršuje")
-        longest = streak = 0
-        for _,r in rows:
-            streak = streak+1 if r and r.get("clicks") else 0
-            longest = max(longest,streak)
-        for w,v in zip(self.awards,[f"{longest} d.",full(total("quests")),full(total("earn_exp"))]):
-            w.setText(v if count else "–")
+        for (key,_,_,extra),(caption,graph) in zip(M.CHARTS,self.charts):
+            graph.series(series(key,extra))
+            day,val,_ = max(graph.data,key=lambda v:v[1] or 0)
+            caption.setText("Iš viso "+compact(total(key))+(f"   ·   ★ {day}   {compact(val)}" if val else ""))
 
 
 class CommandLine(QLineEdit):

@@ -1,14 +1,17 @@
 """AutoPanelė – bendri Qt valdikliai. Visa grafika piešiama Qt lango buferyje."""
+import html
 import math
 import random
 import sys
 import time
 from functools import lru_cache
-from PySide6.QtCore import Qt, QPointF, QRectF, QSize, Signal, QTimer, QVariantAnimation, QEasingCurve
+from PySide6.QtCore import (Qt, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Signal, QTimer, QVariantAnimation,
+                            QEasingCurve)
 from PySide6.QtGui import (QColor, QPainter, QPen, QPixmap, QImage, QIcon, QFont, QFontMetrics,
                            QPainterPath, QLinearGradient, QConicalGradient)
 from PySide6.QtWidgets import (QWidget, QFrame, QGridLayout, QHBoxLayout, QVBoxLayout, QPushButton,
-                               QLabel, QScrollArea, QSizePolicy, QAbstractButton, QToolTip)
+                               QLabel, QScrollArea, QSizePolicy, QAbstractButton)
+import autopanele_info as info
 from autopanele_stilius import THEMES, compact, full, nice_max, draw_icon, mix
 
 
@@ -96,6 +99,7 @@ def theme(root, name):
     QLabel { background:transparent; color:@text; border:none; }
     QLabel#sub { color:@muted; font-size:12px; }
     QLabel#title { font:700 24px "Segoe UI Variable Display","Segoe UI"; }
+    QLabel#headline { font:700 21px "Segoe UI Variable Display","Segoe UI"; }
     QLabel#brand { font:700 20px "Segoe UI Variable Display","Segoe UI"; }
     QLabel#bold { font-size:15px; font-weight:600; }
     QLabel#module { font-size:14px; font-weight:600; }
@@ -105,6 +109,7 @@ def theme(root, name):
     QLabel#status { border-top:1px solid @border; color:@muted; padding:7px 22px; font-size:12px; }
     QLabel#toast { background:@surface2; border:1px solid @soft_border; border-radius:17px; padding:8px 18px;
                    font-weight:600; }
+    QFrame#hover { background:@surface2; border:1px solid @soft_border; border-radius:12px; }
     QPushButton { border:1px solid @border; border-radius:10px; padding:7px 12px;
                   background:@surface2; font-weight:600; }
     QPushButton#small { padding:4px 10px; font-size:12px; }
@@ -209,7 +214,10 @@ def check(widget, enabled):
 
 
 class Elided(QLabel):
-    """Vienos eilutės tekstas: jei netelpa, baigiamas daugtaškiu, o visas matomas užvedus pelę."""
+    """Vienos eilutės tekstas: jei netelpa, baigiamas daugtaškiu, o visas matomas užvedus pelę
+    (quiet – kai apie viską papasakoja bendra kortelė)."""
+    quiet = False
+
     def __init__(self, layout):
         super().__init__()
         self.setObjectName("sub")
@@ -226,7 +234,7 @@ class Elided(QLabel):
 
     def setText(self, text):
         super().setText(text)
-        self.setToolTip(text)
+        self.setToolTip("" if self.quiet else text)
 
 
 class Symbol(QWidget):
@@ -482,9 +490,173 @@ class Scroll(QScrollArea):
         self.verticalScrollBar().setValue(widget.mapTo(self.widget(), widget.rect().topLeft()).y()-4)
 
 
-class Graph(QWidget):
-    def __init__(self, layout, color, height=32, trend=False):
+class HoverCard(QFrame):
+    """Paaiškinimas šalia to, ant ko užvesta pelė."""
+    WIDTH = 290
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.setObjectName("hover")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setFixedWidth(self.WIDTH)
+        self.body = QLabel(self)
+        self.body.setTextFormat(Qt.RichText)
+        self.body.setWordWrap(True)
+        self.frac = None
+        self.hide()
+
+    def tell(self, facts, spot):
+        """spot – sritis lango koordinatėmis; kortelė dedama po ja, o jei netelpa – virš jos ar šalia."""
+        e = lambda v:html.escape(str(v))
+        tone = P[facts.get("tone") or "primary"]
+        text = f'<div style="font-size:15px;font-weight:700;color:{P["text"]}">{e(facts["title"])}</div>'
+        if facts.get("sub"):
+            text += f'<div style="color:{P["muted"]}">{e(facts["sub"])}</div>'
+        if facts.get("rows"):
+            text += '<table width="100%" cellspacing="0" cellpadding="1" style="margin-top:6px">'+"".join(
+                f'<tr><td style="color:{P["muted"]}">{e(a)}&nbsp;&nbsp;</td><td align="right" style="font-weight:600">{e(b)}</td></tr>'
+                for a,b in facts["rows"])+"</table>"
+        if facts.get("quote"):
+            text += f'<div style="margin-top:6px;color:{tone}">{e(facts["quote"])}</div>'
+        if facts.get("foot"):
+            text += f'<div style="margin-top:6px;font-size:11px;color:{P["muted"]}">{e(facts["foot"])}</div>'
+        self.frac,self.tone = facts.get("frac"),tone
+        self.body.ensurePolished()      # pirmą kartą šriftas dar nepritaikytas – aukštis būtų per mažas
+        self.body.setText(text)
+        inner = self.WIDTH-28
+        tall = self.body.heightForWidth(inner)
+        self.body.setGeometry(14,10,inner,tall)
+        self.setFixedHeight(tall+20+(14 if self.frac is not None else 0))
+        root,h = self.parentWidget(),self.height()
+        x = min(max(8,spot.center().x()-self.WIDTH//2),root.width()-self.WIDTH-8)
+        y = spot.bottom()+8
+        if y+h>root.height()-8:
+            y = spot.top()-h-8
+        if y<8:       # aukštas elementas – kortelė šone
+            y = max(8,min(spot.top(),root.height()-h-8))
+            x = spot.right()+8 if spot.right()+self.WIDTH+16<root.width() else max(8,spot.left()-self.WIDTH-8)
+        self.move(x,max(8,min(y,root.height()-h-8)))
+        self.raise_()
+        self.show()
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.frac is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        w,y = self.width()-28,self.height()-18
+        p.setBrush(QColor(P["track"]))
+        p.drawRoundedRect(QRectF(14,y,w,6),3,3)
+        p.setBrush(QColor(self.tone))
+        p.drawRoundedRect(QRectF(14,y,max(6,w*min(1,self.frac)),6),3,3)
+        p.end()
+
+
+class Hover(QObject):
+    """Vienas paaiškinimų vedlys visai programai: explain() – visam valdikliui, peek() – daliai piešinio."""
+    def __init__(self):
         super().__init__()
+        self.card = self.base = self.opening = self.closing = None
+
+    def ready(self, widget):
+        """Kortelė gyvena tame pačiame lange, kaip ir valdiklis."""
+        if self.opening is None:
+            self.opening,self.closing = QTimer(self),QTimer(self)
+            self.opening.setSingleShot(True)
+            self.closing.setSingleShot(True)
+            self.opening.timeout.connect(self.open_base)
+            self.closing.timeout.connect(self.hide)
+        root = widget.window()
+        try:
+            if self.card is None or self.card.parentWidget() is not root:
+                self.card = HoverCard(root)
+        except RuntimeError:      # ankstesnis langas jau uždarytas
+            self.card = HoverCard(root)
+        return self.card
+
+    def showing(self):
+        try:
+            return self.card is not None and self.card.isVisible()
+        except RuntimeError:
+            return False
+
+    def eventFilter(self, w, e):
+        kind = e.type()
+        if kind==QEvent.Enter or kind==QEvent.FocusIn and e.reason() in (Qt.TabFocusReason,Qt.BacktabFocusReason):
+            self.ready(w)
+            self.base = w
+            self.closing.stop()
+            if self.showing():
+                self.open_base()
+            else:
+                self.opening.start(w.property("hover_delay") or 0)
+        elif kind in (QEvent.Leave,QEvent.Hide,QEvent.FocusOut) and self.base is w:
+            self.base = None
+            self.opening.stop()
+            self.hide() if kind==QEvent.Hide else self.closing.start(90)
+        elif kind==QEvent.ToolTip:
+            return True           # vietoj paprasto patarimo – kortelė
+        return False
+
+    def open_base(self):
+        w = self.base
+        try:
+            if w is None or not w.isVisible():
+                return
+            self.put(w,w.rect(),w.hover_facts())
+        except RuntimeError:
+            self.base = None
+
+    def put(self, w, rect, facts):
+        if not facts:
+            self.hide()
+            return
+        root = w.window()
+        spot = QRect(w.mapTo(root,rect.topLeft()),rect.size())
+        self.ready(w).tell(facts,spot)
+
+    def peek(self, w, rect, facts):
+        self.ready(w)
+        self.opening.stop()
+        self.closing.stop()
+        self.put(w,rect,facts)
+
+    def unpeek(self):
+        """Nuo piešinio dalies grįžta prie viso valdiklio paaiškinimo arba pasislepia."""
+        if self.base is not None and self.base.underMouse():
+            self.open_base()
+        elif self.closing:
+            self.closing.start(90)
+
+    def hide(self):
+        if self.showing():
+            self.card.hide()
+
+
+HOVER = Hover()
+
+
+def explain(widget, facts, delay=280):
+    """facts – funkcija, grąžinanti autopanele_info kortelę; kviečiama tik tada, kai jos prireikia."""
+    widget.hover_facts = facts
+    widget.setProperty("hover_delay",delay)
+    widget.installEventFilter(HOVER)
+    return widget
+
+
+def explain_text(widget, title, text):
+    return explain(widget,lambda:{"title":title,"sub":text},500)
+
+
+class Graph(QWidget):
+    def __init__(self, layout, color, height=32, trend=False, name=""):
+        super().__init__()
+        self.name = name
+        if height==9:       # energijos juosta: apie ją papasakoja visa kortelė
+            self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.color, self.trend = color, trend
         self.data, self.hover = [], None
         self.shown, self.fill = 0.0, None
@@ -525,10 +697,12 @@ class Graph(QWidget):
             self.select(max(0,min(n-1,i)))
 
     def select(self, i):
+        if i==self.hover and HOVER.showing():
+            return
         self.hover = i
-        day, value, note = self.data[i]
-        QToolTip.showText(self.mapToGlobal(self.rect().center()), day+"  ·  "+
-                          (full(value) if value is not None else "Nėra įrašo")+" "+note, self)
+        n = len(self.data)
+        x = 65+(self.width()-90)*i/max(1,n-1) if self.trend else (i+.5)*self.width()/n
+        HOVER.peek(self,QRect(QPoint(int(x)-8,0),QSize(16,self.height())),info.point(self.name,self.data,i))
         self.update()
 
     def keyPressEvent(self, e):
@@ -539,7 +713,7 @@ class Graph(QWidget):
 
     def leaveEvent(self, e):
         self.hover = None
-        QToolTip.hideText()
+        HOVER.unpeek()
         self.update()
 
     def paintEvent(self, event):

@@ -222,6 +222,10 @@ def draw_icon(name, size, color):
         line((8, 12), (12, 7.5), (16, 12))
     elif name == "chevron":
         line((6, 9.5), (12, 15.5), (18, 9.5))
+    elif name == "key":
+        circle(7.5, 12, 4.6)
+        line((12.1, 12), (21.5, 12), (21.5, 16))
+        line((17, 12), (17, 15))
     elif name == "check":
         line((5, 12.5), (10, 17), (19, 7))
     elif name == "close":

@@ -12,12 +12,32 @@ from PySide6.QtGui import QIcon, QTextCursor, QTextCharFormat, QTextFormat, QCol
 from PySide6.QtWidgets import (QApplication, QWidget, QStackedWidget, QLineEdit,
                                QMessageBox, QInputDialog, QSizePolicy)
 import autopanele_gui as G
+import autopanele_info as info
+import autopanele_istorija as H
 import autopanele_moduliai as M
 from autopanele_qt_ui import (P, MOTION, THEMES, theme, box, frame, row, label, button, check, pixmap, refresh_icon,
-                              Portrait, Toast, Celebration, Elided)
+                              Portrait, Toast, Celebration, Elided, Graph, HOVER, explain,
+                              explain_text)
 from autopanele_qt_pages import Dashboard, Settings, Stats, Log, saving, greeting, brief
 
 TONE = QTextFormat.UserProperty   # žurnalo teksto spalvos pavadinimas – pakeitus temą perdažoma pagal jį
+
+
+AWAY_IDLE = 300   # tiek sekundžių nejudinus pelės ir klaviatūros laikoma, kad prie kompiuterio nieko nėra
+
+
+def idle_seconds():
+    """Kiek laiko nejudinta pelė ir klaviatūra (Windows)."""
+    try:
+        import ctypes
+        class Info(ctypes.Structure):
+            _fields_ = [("size",ctypes.c_uint),("tick",ctypes.c_uint)]
+        info = Info(ctypes.sizeof(Info),0)
+        if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+            return (ctypes.windll.kernel32.GetTickCount()-info.tick & 0xFFFFFFFF)/1000
+    except Exception:
+        pass
+    return 0
 
 
 class Window(QWidget):
@@ -63,6 +83,8 @@ class App(G.App):
         self.history,self.hist_pos = [],0
         self.switches,self.presets = [],[]
         self.last_level = None
+        self.seen,self.was_present = self.gui.get("seen"),False      # ką rodė skaičiai, kai langas paskutinį kartą matytas
+        self.party,self.party_day = None,None                         # jau atšvęsti dienos rekordai ir ženkliukai
         self.icon_img = G.logo_image(64)
         self.root = root = Window(self)
         root.setWindowIcon(QIcon(pixmap(self.icon_img)))
@@ -94,6 +116,7 @@ class App(G.App):
         side = frame(outer,"side",(16,18,16,14),gap=5)
         side.parentWidget().setFixedWidth(216)
         self.portrait = Portrait(side,pixmap(G.logo_image(196)))
+        explain(self.portrait,lambda:info.robot(self.ap,self.bot_state()[0],self.bot_state()[2]))
         side.addSpacing(4)
         label(side,G.APP_NAME,"brand").setAlignment(Qt.AlignCenter)
         label(side,"SuperPanelės robotas · v"+str(self.ap.VERSION)).setAlignment(Qt.AlignCenter)
@@ -101,11 +124,15 @@ class App(G.App):
         self.nav = {}
         for key,text,sym in self.PAGES:
             self.nav[key] = button(side,"  "+text,lambda k=key:self.navigate(k),"nav",sym,True)
+            explain_text(self.nav[key],text,self.titles[key])
         side.addStretch()
         self.lady = label(side)
         self.theme_btn = button(side,"",self.toggle_theme,"nav","sun")
         self.browser_btn = button(side,"",self.toggle_browser,"nav","eye")
-        button(side,"  Išeiti",self.request_quit,"nav","power")
+        leave = button(side,"  Išeiti",self.request_quit,"nav","power")
+        explain_text(self.theme_btn,"Spalvos","Perjungia šviesią ir tamsią temą")
+        explain_text(self.browser_btn,"Žaidimo naršyklė","Robotas žaidžia atskirame naršyklės lange. Čia jį gali parodyti arba paslėpti")
+        explain_text(leave,"Išeiti","Visiškai išjungia robotą. Lango kryžiukas jį tik paslepia prie laikrodžio, o darbas tęsiasi")
         main = box(gap=0)
         outer.addLayout(main,1)
         frame(main,"stripe",0).parentWidget().setFixedHeight(3)
@@ -119,8 +146,12 @@ class App(G.App):
         self.pill = label(head,"","pill")
         self.pill.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Fixed)
         self.pause = button(head," Pauzė",lambda:self.send("p"),symbol="pause")
-        button(head," Patikrinti viską",lambda:self.send("n"),symbol="bolt")
+        every = button(head," Patikrinti viską",lambda:self.send("n"),symbol="bolt")
         self.take = button(head," Perimti kontrolę",self.toggle_takeover,"primary","gamepad")
+        explain(self.pill,lambda:info.robot(self.ap,self.bot_state()[0],self.bot_state()[2]))
+        explain_text(self.pause,"Pauzė","Robotas sustoja ir laukia, kol paspausi „Tęsti“")
+        explain_text(every,"Patikrinti viską","Iš karto paleidžia visus įjungtus modulius, nelaukiant jų laiko")
+        explain_text(self.take,"Perimti kontrolę","Robotas sustoja ir atidaro žaidimą, kad galėtum žaisti. Grąžinus kontrolę darbas tęsiamas")
         self.banner = label(area,wrap=True)
         self.banner.hide()
         update = frame(area,pad=10)
@@ -185,6 +216,41 @@ class App(G.App):
             if MOTION["on"]:
                 Celebration(self.root)
         self.last_level = level
+
+    def present(self):
+        """Ar kas nors tikrai žiūri į langą: jis priekyje, o pelė ar klaviatūra neseniai judinta."""
+        return self.awake() and self.root.isActiveWindow() and idle_seconds()<AWAY_IDLE
+
+    def look_around(self):
+        """Grįžus po bent pusvalandžio – parodoma, ką robotas per tą laiką uždirbo."""
+        here,now = self.present(),time.time()
+        if here:
+            stats = H.frozen(self.ap.stats)
+            if not self.was_present:
+                news = H.away(stats,self.seen,now)
+                if news:
+                    self.pages["dashboard"].away.tell(news)
+            self.seen = H.snapshot(stats,now)
+        elif self.was_present:
+            self.save_window()
+        self.was_present = here
+
+    def celebrate_records(self):
+        """Pagerintas dienos rekordas ar naujas ženkliukas – pranešimas ir (kartą per dieną) konfeti."""
+        stats,today = H.frozen(self.ap.stats),self.ap.game_day()
+        now = {(today,key):f"Naujas {H.RECORDS[key]} rekordas!" for key in H.broken_today(stats,today)}
+        now.update({("badge",bid):"Naujas ženkliukas: "+next((b.name for b in H.BADGES if b.id==bid),bid)
+                    for bid,day in stats.get("badges",{}).items() if day})
+        if self.party is None:            # ką tik paleista – kas pasiekta anksčiau, nebešvenčiama
+            self.party = set(now)
+        fresh = [key for key in now if key not in self.party]
+        if not fresh or not self.awake():
+            return
+        self.party.update(fresh)
+        self.toast(now[fresh[0]] if len(fresh)==1 else f"{now[fresh[0]]} Ir dar {len(fresh)-1}","gold")
+        if MOTION["on"] and self.party_day!=today:
+            self.party_day = today
+            Celebration(self.root)
 
     def toggle_theme(self):
         self.gui["theme"] = "light" if self.gui["theme"]=="dark" else "dark"
@@ -299,6 +365,8 @@ class App(G.App):
         if self.page=="dashboard":
             self.sub.setText(greeting(ap))
         self.celebrate_level()
+        self.celebrate_records()
+        self.look_around()
         self.banner.setVisible(bool(ctl.takeover))
         self.banner.setText("Tu valdai žaidimą. Baigusi spausk „Grąžinti robotui“." if active else "Robotas baigia veiksmą ir atidarys žaidimą…")
         self.theme_btn.setText("  Šviesi tema" if self.gui["theme"]=="dark" else "  Tamsi tema")
@@ -391,6 +459,8 @@ class App(G.App):
 
     def save_window(self):
         if not self.test:
+            if self.seen:
+                self.gui["seen"] = self.seen
             self.gui["qt_geometry"] = bytes(self.root.saveGeometry().toHex()).decode()
             G.save_gui_settings(self.gui)
 

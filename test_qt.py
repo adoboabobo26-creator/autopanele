@@ -67,7 +67,7 @@ class WindowTest(unittest.TestCase):
                 self.assertIs(a.stack.currentWidget(),a.pages[key])
                 self.paint()
                 if key=="stats":
-                    for i in [1,2,3,0]:
+                    for i in [1,2,3,4,0]:
                         a.pages[key].select(view=i)
                         self.paint()
 
@@ -205,6 +205,216 @@ class WindowTest(unittest.TestCase):
                 "a=ui.preview(); QTimer.singleShot(300,a.exit_now); q.exec(); print('ended')")
         done = subprocess.run([sys.executable,"-c",code],capture_output=True,text=True,timeout=25,env=env)
         self.assertIn("ended",done.stdout)
+
+    def story(self):
+        """Stats with a clear yesterday: 12 duels, the last 7 won in a row at night."""
+        ap = self.app.ap
+        today = ui.date.fromisoformat(ap.game_day())
+        day = lambda n:(today-ui.timedelta(days=n)).isoformat()
+        days = {day(i):dict(earn_exp=200,arena=60,arena_wins=50,arena_losses=10,earn_dollars=100000,clicks=300) for i in range(20)}
+        days[day(0)].update(arena_wins=10,earn_exp=5,earn_dollars=5)
+        stats = {"days":days,"since":day(19),"total":{"earn_dollars":5000,"arena_wins":40,"earn_exp":9,"bp_wins":3,"quests":2},
+                 "by_source":{k:{"earn_dollars":100*i+1} for i,k in enumerate(ap.EARN_SOURCES)},"badges":{},
+                 "records":{"arena_wins":{"v":60,"day":day(3)},"earn_exp":{"v":900,"day":day(3)}},
+                 "duels":{day(1):"0130+0131-0132+0133-0134+"+"".join(f"02{i:02}+" for i in range(7))}}
+        return stats,day
+
+    def test_story_page(self):
+        a = self.app
+        stats,day = self.story()
+        page = a.pages["stats"]
+        with patch.object(a.ap,"stats",stats):
+            a.navigate("stats")
+            page.select(view=0)
+            self.paint()
+            o = page.overview
+            self.assertIn("Vakar",o.head.text())
+            self.assertIn("8 pergalės iš eilės, 01:34–02:06",o.run.text())
+            self.assertEqual((len(o.ribbon.data),o.ribbon.run),(12,(8,4)))
+            self.assertEqual(sum(v for _,v in o.sources.data),sum(v["earn_dollars"] for v in stats["by_source"].values()))
+            self.assertFalse(o.back.isVisibleTo(a.root))
+            i = [d for d,_ in o.calendar.data].index(day(5))
+            o.calendar.pick(i)                                   # a day whose duels were never stored
+            self.assertIn("neišsaugota",o.legend.text())
+            self.assertTrue(o.back.isVisibleTo(a.root))
+            self.paint()
+            o.back.click()
+            self.assertIn("Vakar",o.head.text())
+            for size in ((1000,640),(1700,900)):
+                a.root.resize(*size)
+                self.paint()
+            a.root.resize(1000,640)
+        with patch.object(a.ap,"stats",{"total":{}}):            # the very first start
+            for view in range(5):
+                page.select(view=view)
+                self.paint()
+            page.select(view=0)
+
+    def test_text_on_every_calendar_shade_is_readable(self):
+        from autopanele_qt_istorija import ink, mix
+        def lum(h):
+            c = ui.QColor(h)
+            return sum(k*(v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4)
+                       for k,v in ((.2126,c.redF()),(.7152,c.greenF()),(.0722,c.blueF())))
+        for t in ui.THEMES.values():
+            for tone in [t["gold"],t["track"]]+[mix(t["track"],t["primary"],i/20) for i in range(21)]:
+                a,b = sorted((lum(tone),lum(ink(tone))))
+                self.assertGreaterEqual((b+.05)/(a+.05),4.2,tone)
+
+    def enter(self, w):
+        from PySide6.QtCore import QEvent, QPointF
+        from PySide6.QtGui import QEnterEvent
+        self.qt.sendEvent(w,QEnterEvent(QPointF(1,1),QPointF(1,1),QPointF(1,1)))
+        ui.HOVER.opening.stop()
+        ui.HOVER.open_base()                                     # do not wait for the short delay
+
+    def leave(self, w):
+        from PySide6.QtCore import QEvent
+        self.qt.sendEvent(w,QEvent(QEvent.Leave))
+        ui.HOVER.hide()
+
+    def check_card(self, what):
+        card = ui.HOVER.card
+        self.assertTrue(ui.HOVER.showing(),what)
+        self.assertTrue(self.app.root.rect().contains(card.geometry()),(what,card.geometry()))
+        self.assertGreaterEqual(card.body.height(),card.body.heightForWidth(card.body.width()),what)    # no line cut off
+        self.assertGreaterEqual(card.height(),card.body.height()+10,what)
+
+    def test_hover_explains_everything(self):
+        a = self.app
+        stats,day = self.story()
+        everything = [w for w in a.root.findChildren(QWidget) if hasattr(w,"hover_facts")]
+        self.assertGreater(len(everything),80)
+        seen = set()
+        stats["days"][day(0)]["arena_wins"] = 58                 # the record chase is on screen too
+        with patch.object(a.ap,"stats",stats), patch.dict(a.ap.schedule,{"dvikovos":ui.time.time()+400,"butas":ui.time.time()+9000}):
+            for page,view in (("dashboard",None),("stats",0),("stats",1),("stats",4),("settings",None),("log",None)):
+                a.navigate(page)
+                if view is not None:
+                    a.pages[page].select(view=view)
+                self.paint()
+                for w in everything:
+                    if w.isVisibleTo(a.root):
+                        self.enter(w)
+                        self.check_card(w)
+                        seen.add(w)
+                        self.leave(w)
+                        self.assertFalse(ui.HOVER.showing())
+                for w in a.pages[page].findChildren(QWidget):    # parts of drawings: days, duels, bars, upcoming jobs
+                    if not w.isVisibleTo(a.root):
+                        continue
+                    if hasattr(w,"area") and w.data:
+                        for i in range(len(w.data)):
+                            ui.HOVER.peek(w,w.area(i),w.facts(i))
+                            self.check_card((w,i))
+                    elif isinstance(w,ui.Graph) and w.data and w.height()!=9:
+                        w.select(len(w.data)-1)
+                        self.check_card(w)
+                ui.HOVER.hide()
+            a.navigate("dashboard")
+            up = a.pages["dashboard"].upcoming
+            self.assertEqual(up.about(0)["title"],"Arena")
+        self.assertGreater(len(seen),80)
+        self.assertFalse(ui.HOVER.showing())
+
+    def test_hover_goes_away(self):
+        a = self.app
+        a.navigate("stats")
+        a.pages["stats"].select(view=4)
+        self.paint()
+        badge = a.pages["stats"].collection.groups[0][1].items[0]
+        ui.HOVER.card = None                                     # the very first card must fit its text as well
+        self.enter(badge)
+        self.check_card(badge)
+        a.navigate("dashboard")                                  # its page is gone, so must be the explanation
+        self.assertFalse(ui.HOVER.showing())
+        a.pages["stats"].select(view=0)
+
+    def test_while_you_were_away(self):
+        a = self.app
+        stats,_ = self.story()
+        card = a.pages["dashboard"].away
+        a.navigate("dashboard")
+        now = ui.time.time()
+        with patch.object(a.ap,"stats",stats), patch.object(a,"seen",None), patch.object(a,"was_present",False), \
+             patch.object(a,"present",lambda:here[0]), patch.object(ui.time,"time",lambda:now+gone[0]):
+            here,gone = [True],[0]
+            a.look_around()
+            self.assertTrue(card.isHidden())                     # nothing to compare with yet
+            here[0] = False
+            a.look_around()
+            stats["total"]["earn_dollars"] += 74900
+            here[0],gone[0] = True,600
+            a.look_around()
+            self.assertTrue(card.isHidden())                     # ten minutes is not "away"
+            here[0] = False
+            a.look_around()
+            stats["total"].update(earn_dollars=999000,earn_exp=500,arena_wins=90,bp_wins=70,quests=9,earn_emerald=55.5)
+            here[0],gone[0] = True,600+7*3600
+            a.look_around()
+            self.assertFalse(card.isHidden())
+            self.assertIn("7 val.",card.title.text())
+            for width in (1000,1500):
+                a.root.resize(width,640)
+                self.paint()
+                shown = [c for c in card.parts if c.isVisibleTo(card)]
+                self.assertGreaterEqual(len(shown),4)
+                for c in shown:
+                    self.assertGreaterEqual(c.width(),c.sizeHint().width())
+            card.close_button.click()
+            self.assertTrue(card.isHidden())
+            a.look_around()
+            self.assertTrue(card.isHidden())
+        a.root.resize(1000,640)
+
+    def test_record_chase_and_party(self):
+        a = self.app
+        stats,day = self.story()
+        a.navigate("dashboard")
+        chase = a.pages["dashboard"].chase
+        with patch.object(a.ap,"stats",stats), patch.object(a,"party",None), patch.dict(a.ap.state,arena_streak={}):
+            a.refresh_status()
+            self.assertTrue(chase.isHidden())
+            stats["days"][day(0)]["arena_wins"] = 58
+            a.refresh_status()
+            self.assertIn("trūksta 2",chase.text.text())
+            self.assertFalse(chase.isHidden())
+            a.toaster.setText("")
+            stats["days"][day(0)]["arena_wins"] = 61
+            a.refresh_status()
+            self.assertEqual(a.toaster.text(),"Naujas arenos pergalių rekordas!")
+            a.toaster.setText("")
+            stats["days"][day(0)]["arena_wins"] = 62
+            stats["badges"]["run10"] = ""                        # had it before badges existed: no party
+            a.refresh_status()
+            self.assertEqual(a.toaster.text(),"")
+            stats["badges"]["run30"] = day(0)
+            a.refresh_status()
+            self.assertIn("Nesustabdoma serija",a.toaster.text())
+        a.toaster.hide()
+        a.refresh_status()
+
+    def test_week_card(self):
+        from PySide6.QtWidgets import QFileDialog
+        import tempfile
+        from pathlib import Path
+        import autopanele_qt_istorija as I
+        a = self.app
+        stats,_ = self.story()
+        with patch.object(a.ap,"stats",stats):
+            d = I.WeekDialog(a)
+            facts = I.week_facts(a.ap,d.mondays[0])
+            self.assertEqual(facts["days"],7)
+            self.assertEqual((d.image.width(),d.image.height()),(1080,1080))
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder,"kortelė.png")
+                with patch.object(QFileDialog,"getSaveFileName",lambda *_:(str(path),"")):
+                    d.save()
+                self.assertGreater(path.stat().st_size,10000)
+            d.choose(1)
+            d.deleteLater()
+        with patch.object(a.ap,"stats",{"total":{}}):
+            I.WeekDialog(a).deleteLater()
 
     def test_input(self):
         a = self.app

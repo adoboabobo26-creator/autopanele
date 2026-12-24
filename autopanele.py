@@ -39,7 +39,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import urllib.request
 import queue
-from collections import deque
+from collections import Counter, deque
 from urllib.parse import urlparse
 
 
@@ -67,6 +67,8 @@ def load_local_env(path=APP_DIR / ".env"):
 load_local_env()
 
 import autopanele_apsauga as apsauga
+import autopanele_istorija as istorija
+from autopanele_istorija import lt_plural
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
@@ -1489,6 +1491,11 @@ def save_stats():
     stats["total"]["runtime_sec"] = round(stats["total"].get("runtime_sec", 0) + now - _runtime_mark)
     _runtime_mark = now
     try:
+        for name in istorija.update_badges(stats, game_day()):
+            log.info("Naujas ženkliukas: %s", next(b.name for b in istorija.BADGES if b.id == name))
+    except Exception as e:
+        log.debug("Ženkliukai neatnaujinti: %s", e)
+    try:
         text = json.dumps(stats, ensure_ascii=False, indent=1)  # RuntimeError, jei kita gija tuo metu keičia – tada įrašoma kitą kartą
         write_file_safely(STATS_FILE, text)
     except (OSError, RuntimeError) as e:
@@ -1600,6 +1607,7 @@ def check_new_day():
             log.info("\n%s", summary)
             notify(weekly_discord_message(week, summary))
     stats["days"] = dict(sorted(stats.get("days", {}).items())[-90:])
+    istorija.trim_duels(stats)
     save_stats()
 
 
@@ -1889,15 +1897,6 @@ ABSURD_QUOTES = [
     ("Mano balansas teigiamas. Mano nuotaika – irgi. Sutapimas? Nemanau.", "Ekonomikos ataskaita, eilutė „Grynai“"),
     ("Pirkau suknelę už 425 dolerius, kad įvykdyčiau užduotį. Užduotis neįvyko. Suknelė graži.", "Robotas, sąžiningai"),
 ]
-
-
-def lt_plural(n, one, few, many):
-    """1 prizas, 2 prizai, 10 prizų, 21 prizas..."""
-    if n % 10 == 1 and n % 100 != 11:
-        return one
-    if n % 10 == 0 or 11 <= n % 100 <= 19:
-        return many
-    return few
 
 
 def short_error(e):
@@ -3277,6 +3276,8 @@ def note_arena_result(won):
         if datetime.now().hour < 5:
             d["night"] = 1
         book["cur"] = cur
+        istorija.add_duel(stats, game_day(), datetime.now(), won)
+        istorija.note_streak(stats, game_day(), cur)
         book["days"] = dict(sorted(days.items())[-3:])
         save_state()
     except Exception as e:
@@ -5256,6 +5257,25 @@ def flashback_slot_free(page):
         return !!b; }""")
 
 
+FLASHBACK_QUIET = 5         # tiek kartų (po ~1 sek.) iš eilės nieko naujo neįsikėlus – sąrašo galas
+FLASHBACK_MAX_SCROLLS = 150  # saugiklis, jei sąrašas niekada nesibaigtų
+
+
+def flashback_load_all(page):
+    """Slenka kartojamų renginių sąrašą, kol nieko naujo nebeįsikelia. Grąžina (kiek renginių, ar pasiektas galas)."""
+    seen, quiet = 0, 0
+    for _ in range(FLASHBACK_MAX_SCROLLS):
+        page.evaluate("""() => { const s = document.querySelector('.more-flashbacks-scroller-container-js')
+            || document.querySelector('.more-flashbacks-list-js'); if (s) s.scrollTop = s.scrollHeight; }""")
+        nap(1)
+        n = page.evaluate("() => document.querySelectorAll('.more-flashbacks-list-js .flashback-item-js').length")
+        quiet = quiet + 1 if n == seen else 0
+        seen = n
+        if quiet >= FLASHBACK_QUIET:
+            return seen, True
+    return seen, False
+
+
 def choose_flashback(page, busy_types):
     """Išrenka ir aktyvuoja vieną nemokamą kartojamą renginį. Grąžina pavadinimą arba None."""
     if not state.get("flashback_auto", True) or time.time() < state.get("flashback_retry", 0):
@@ -5284,15 +5304,16 @@ def choose_flashback(page, busy_types):
         nap(3)
     except PlaywrightError as e:
         log.info("Kartojamų renginių filtras nesuveikė (%s) – renkamasi iš rodomų.", short_error(e))
-    for _ in range(6):  # sąrašas įsikelia slenkant
-        page.evaluate("""() => { const s = document.querySelector('.more-flashbacks-scroller-container-js')
-            || document.querySelector('.more-flashbacks-list-js'); if (s) s.scrollTop = s.scrollHeight; }""")
-        nap(1)
+    seen, whole = flashback_load_all(page)  # sąrašas įsikelia slenkant
     history = state.setdefault("flashback_history", [])
     pattern = re.compile(r"^/events/(" + "|".join(allowed) + r")\.php\?event_id=\d+$")
     tiles = [t for t in page.evaluate(FLASHBACK_TILES_JS) if t["free"] and pattern.match(t["href"] or "")
              and t["id"] not in history and (t["total"] is None or (t["got"] or 0) < t["total"])]
     fresh = [t for t in tiles if not t["got"]]
+    kinds = Counter(pattern.match(t["href"]).group(1) for t in tiles)
+    log.info("Kartojami renginiai: %s – renginių %d, iš jų tinka %d%s.",
+             "peržiūrėtas visas sąrašas" if whole else "peržiūrėtas ne visas sąrašas (per ilgas)", seen, len(tiles),
+             f" ({', '.join(f'{k} {n}' for k, n in sorted(kinds.items()))})" if kinds else "")
     if not (fresh or tiles):
         log.info("Nemokamų kartojamų renginių, kuriuos robotas moka (%s), nerasta.", ", ".join(allowed))
         page.keyboard.press("Escape")
@@ -6263,6 +6284,14 @@ def show_logo():
         pass
 
 
+def remember_old_duels():
+    """Pirmą kartą paleidus versiją su dvikovų istorija: ankstesnių dienų dvikovų eiga paimama iš žurnalo."""
+    try:
+        istorija.duels_from_logs(stats, [HERE / f"autopanele.log{n}" for n in (".2", ".1", "")], DAILY_RESET)
+    except Exception as e:
+        log.debug("Ankstesnės dvikovos nenuskaitytos: %s", e)
+
+
 def setup_logging():
     console = logging.StreamHandler(sys.stdout)
     console.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", "%H:%M:%S"))
@@ -6933,6 +6962,7 @@ def main():
 
     show_logo()
     setup_logging()
+    remember_old_duels()
     creds = load_credentials() or ask_credentials()
     ctl.enabled = names
     ctl.headless = args.headless and bool(creds)
