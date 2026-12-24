@@ -1053,7 +1053,7 @@ def nap(seconds):
         if ctl.dump_html:
             ctl.dump_html = False
             path = save_debug_html(ctl.page, "rankinis")
-            log.info("Puslapis išsaugotas: %s", path or "nepavyko")
+            log.info("Puslapis išsaugotas: %s", path or "nėra ką saugoti (tarp darbų žaidimo puslapis uždarytas)")
         step = 0.25
         time.sleep(step)
         if not ctl.paused:
@@ -6641,10 +6641,13 @@ TRANSIENT_ERRORS = ("interrupted by another navigation", "Execution context was 
 
 
 def refresh_header(page):
-    """Perkrauna dabartinį žaidimo puslapį ir perskaito viršų (energiją), jei esame žaidime."""
+    """Perkrauna dabartinį žaidimo puslapį (o jei jis tarp darbų paliktas – atidaro žaidimą) ir perskaito viršų (energiją)."""
     try:
-        if on_game_site(page):
+        if page.url == "about:blank":
+            page.goto(BASE_URL + "/welcome.php", wait_until="domcontentloaded")
+        elif on_game_site(page):
             page.reload(wait_until="domcontentloaded")
+        if on_game_site(page):
             nap(1)
             read_header(page)
     except PlaywrightError:
@@ -6791,8 +6794,30 @@ def take_control(page):
     refresh_header(page)
 
 
-def wait_until_next():
+PARK_MIN_SEC = 30   # jei iki kito darbo liko mažiau – žaidimo puslapis paliekamas atidarytas
+
+
+def park_page(page):
+    """
+    Kol laukiama kito darbo, paslėpta naršyklė palieka žaidimą (tuščias puslapis): žaidimo animacijos nebenaudoja
+    atminties ir procesoriaus. Kiekviena darbų grupė vis tiek prasideda atidarant žaidimą (ensure_session).
+    Matoma naršyklė neliečiama – gal žaidėja į ją žiūri.
+    """
+    if not ctl.headless or page.url == "about:blank":
+        return
+    due = [schedule.get(n, 0) for n in TASKS if n in ctl.enabled]
+    if due and min(due) - time.time() < PARK_MIN_SEC:
+        return
+    try:
+        page.goto("about:blank", timeout=5000)
+    except PlaywrightError:
+        pass   # nepavyko – ne bėda, kitas darbas atidarys žaidimą iš naujo
+
+
+def wait_until_next(page):
     ctl.status = "laukiama kito veiksmo"
+    if not ctl.run_all and not ctl.closing:
+        park_page(page)
     while not ctl.run_all and not ctl.closing:
         check_new_day()
         enabled = [n for n in TASKS if n in ctl.enabled]
@@ -6930,7 +6955,7 @@ def run_scheduler(page, creds, once):
                              fmt(saved_presses(session_stats)), fmt(saved_presses(stats["total"])))
                     return
                 log_next()
-            wait_until_next()
+            wait_until_next(page)
         except TakeoverRequested:
             take_control(page)
         except ResetRequested:
