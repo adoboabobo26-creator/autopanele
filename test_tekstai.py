@@ -13,7 +13,7 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(M.today_unit("dienos_uzduotys", 6), "užduotys")
 
     def test_shortened_thousands_take_the_plural(self):
-        self.assertEqual(M.today_unit("mados_taskai", 12_301), "taškų išleista")     # „12,3 tūkst. taškų“
+        self.assertEqual(M.today_unit("mados_taskai", 12_301), "taškų")     # „12,3 tūkst. taškų“
 
     def test_every_module_has_three_forms_and_a_title(self):
         for name in A.TASKS:
