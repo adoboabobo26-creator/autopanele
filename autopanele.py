@@ -1086,7 +1086,7 @@ def clean_html(page):
 
 def save_debug_html(page, label):
     """Išsaugo dabartinį puslapį į aplanką „klaidos“. Grąžina failo kelią arba None."""
-    if page is None or page.is_closed() or page.url == "about:blank":   # neatsakęs puslapis – nėra ką saugoti
+    if page is None or page.is_closed() or page.url == "about:blank" or stuck(page):   # nėra ką saugoti
         return None
     try:
         html = clean_html(page)
@@ -2282,6 +2282,34 @@ LOST_ERRORS = ("Target page, context or browser has been closed", "Connection cl
 
 def browser_gone(page, e):
     return page.is_closed() or any(t in str(e) for t in LOST_ERRORS)
+
+
+def stuck(page):
+    return getattr(page, "ap_stuck", None) is True
+
+
+def page_alive(page, timeout=5000):
+    """Ar puslapis dar atsako. page.evaluate laiko ribos neturi (lauktų be galo), o wait_for_function – turi."""
+    try:
+        page.wait_for_function("() => true", timeout=timeout, polling=100)
+        return True
+    except PlaywrightError as e:
+        return "Timeout" not in str(e)   # persikrauna ar uždarytas – tai ne užstrigimas
+
+
+def drop_stuck_page(page):
+    """
+    Puslapis nebeatsako: naršyklė sustabdoma ir paleidžiama iš naujo iš karto, nelaukiant hang_watchdog
+    (2026-12-24: po nepavykusio puslapio dar 4 min. laukta, kol jis bus išsaugotas į „klaidos“).
+    """
+    log.warning("Žaidimo puslapis nebeatsako – naršyklė paleidžiama iš naujo.")
+    page.ap_stuck = True
+    ctl.relaunch = True   # jei užduotis šią klaidą nutylėtų, ją primins artimiausias nap()
+    try:
+        kill_browser()
+    except Exception:
+        log.exception("Užstrigusios naršyklės sustabdyti nepavyko")
+    raise RelaunchRequested
 
 
 def closed_page_error(page):
@@ -6573,8 +6601,9 @@ def guard_page(page):
                 if "Timeout" in str(e) and not page.is_closed():
                     try:
                         goto("about:blank", timeout=5000)
-                    except PlaywrightError:
-                        pass   # liks hang_watchdog
+                    except PlaywrightError as again:
+                        if "Timeout" in str(again):   # neatsidaro net tuščias puslapis – kalta naršyklė, ne žaidimas
+                            drop_stuck_page(page)
                 raise
             finally:
                 beat()
@@ -6867,6 +6896,8 @@ def run_scheduler(page, creds, once):
                             schedule[name] = time.time() + ERROR_RETRY_MIN * 60
                             note_task_result(name, True)
                             failed_here = True
+                            if "Timeout" in msg and not page_alive(page):
+                                drop_stuck_page(page)
                     except (ResetRequested, QuitRequested, SessionExpired, RelaunchRequested):
                         raise  # (TakeoverRequested – irgi ResetRequested)
                     except Exception:
@@ -6883,7 +6914,7 @@ def run_scheduler(page, creds, once):
                                 log.info("Puslapis išsaugotas – jei reikia pagalbos, atsiųsk failą %s", path.name)
                         emit_task_report(name, stats_before_task, task_completed and result is not False,
                                          failed_here or warn_counter.n > warnings_before)
-                        if ctl.rescued:   # užstrigusi užduotis – vėliau, kad neužkirstų kelio kitoms
+                        if ctl.rescued or stuck(page):   # užstrigusi užduotis – vėliau, kad neužkirstų kelio kitoms
                             ctl.rescued = False
                             schedule[name] = max(schedule.get(name, 0), time.time() + ERROR_RETRY_MIN * 60)
                         save_stats()
@@ -6970,6 +7001,8 @@ def main():
         log.info("Prisijungimo duomenys neišsaugoti – naršyklė rodoma, kad galėtum prisijungti.")
     ctl.has_credentials = bool(creds)
     first_start = True
+    if creds:   # be slaptažodžio pirmą kartą laukiama, kol žaidėja prisijungs pati – tai ne užstrigimas
+        threading.Thread(target=hang_watchdog, daemon=True).start()
 
     try:
         while True:  # komanda h paleidžia naršyklę iš naujo
@@ -6989,7 +7022,8 @@ def main():
                             threading.Thread(target=command_listener, daemon=True).start()
                             threading.Thread(target=keep_awake_loop, daemon=True).start()
                             threading.Thread(target=stuck_watchdog, daemon=True).start()
-                            threading.Thread(target=hang_watchdog, daemon=True).start()
+                            if not creds:
+                                threading.Thread(target=hang_watchdog, daemon=True).start()
                             log.info("AutoPanelė v%s paleista. Užduotys: %s", VERSION, ", ".join(ctl.enabled))
                             if not webhook_url():
                                 log.info("Discord pranešimai neįjungti – ataskaitos į Discord nesiunčiamos. "

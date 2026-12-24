@@ -84,6 +84,34 @@ def child(case):
     print("done")
 
 
+def busy_child(case):
+    """A page whose own script never ends: the browser runs, but this page answers nothing (2026-12-24: 4 minutes lost)."""
+    base = silent_server()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, A.sync_playwright() as pw:
+        A.DEBUG_DIR = Path(tmp) / "klaidos"
+        browser, page = A.launch_browser(pw, tmp + "/profile", True)
+        page.goto(base + "/ok")
+        print("answers:", A.page_alive(page))
+        page.evaluate("() => { setTimeout(() => { while (true) {} }, 0) }")
+        time.sleep(0.5)
+        start = time.monotonic()
+        print("busy answers:", A.page_alive(page, timeout=1500))
+        page.set_default_timeout(2000)
+        try:
+            page.goto(base + "/slow", wait_until="domcontentloaded")
+            print("NO TIMEOUT")
+        except A.RelaunchRequested:
+            print("relaunch, saved page:", A.save_debug_html(page, "augintiniai"))
+        except A.PlaywrightError as e:
+            print("error:", str(e).splitlines()[0])
+        browser.close()
+        print("seconds:", round(time.monotonic() - start))
+        browser, page = A.launch_browser(pw, tmp + "/profile", True)
+        print("new browser:", page.goto(base + "/ok").status)
+        browser.close()
+    print("done")
+
+
 def lost_child(case):
     """The bot's own main() with one fake task whose first run loses the browser (2026-12-23: the PC ran out of memory)."""
     import logging
@@ -161,6 +189,14 @@ class RealBrowserTest(unittest.TestCase):
         out = self.run_child("rescue")
         self.assertIn("freed:", out)
         self.assertIn("relaunch", out)
+        self.assertIn("new browser: 200", out)
+
+    def test_page_stuck_in_its_own_script_restarts_browser_in_seconds(self):
+        out = self.run_child("busy")
+        self.assertIn("\nbusy answers: False", out)
+        self.assertIn("answers: True", out)
+        self.assertIn("relaunch, saved page: None", out)     # saving the stuck page is what froze before
+        self.assertLess(int(out.split("seconds:")[1].split()[0]), 25)
         self.assertIn("new browser: 200", out)
 
     def test_lost_hidden_browser_is_started_again(self):
@@ -259,12 +295,85 @@ class SafetyNetTest(unittest.TestCase):
         self.assertRaises(A.RelaunchRequested, self.task, True)
         self.assertGreater(self.next_try, time.time() + 60)     # other tasks get their turn first
 
+    def timed_out_task(self, alive):
+        """A task gives up on a click; was it only slow, or does the whole page no longer answer?"""
+        page = MagicMock()
+        page.is_closed.return_value = False
+        with patch.dict(A.TASKS, {"konkursas": MagicMock(side_effect=A.PlaywrightError("Page.click: Timeout 30000ms exceeded."))}), \
+             patch.object(A, "ensure_session"), patch.object(A, "save_state"), patch.object(A, "save_stats"), \
+             patch.object(A, "emit_task_report"), patch.object(A, "nap"), patch.object(A, "on_game_site", return_value=False), \
+             patch.object(A, "state", {"version": A.VERSION}), patch.object(A, "schedule", {}), \
+             patch.object(A, "task_fails", {}), patch.object(A, "page_alive", return_value=alive), \
+             patch.object(A, "kill_browser") as kill, patch.object(A, "clean_html", return_value="<html>") as saved, \
+             patch.object(A, "DEBUG_DIR", Path(tempfile.mkdtemp())), \
+             patch.object(A, "wait_until_next", side_effect=A.QuitRequested), \
+             patch.object(A.ctl, "enabled", ["konkursas"]), patch.object(A.ctl, "relaunch", False), \
+             patch.object(A.ctl, "rescued", False), \
+             patch.object(A.ctl, "can_takeover", False), patch.object(A.ctl, "status", ""):
+            with self.assertRaises(A.QuitRequested if alive else A.RelaunchRequested):
+                A.run_scheduler(page, None, False)
+            return kill.call_count, saved.call_count, A.schedule["konkursas"] - time.time()
+
+    def test_timeout_on_a_dead_page_restarts_browser_without_touching_the_page(self):
+        kills, saves, wait = self.timed_out_task(alive=False)
+        self.assertEqual((kills, saves), (1, 0))
+        self.assertGreater(wait, 60)                            # other tasks get their turn first
+
+    def test_timeout_on_a_slow_page_keeps_the_browser(self):
+        kills, saves, _ = self.timed_out_task(alive=True)
+        self.assertEqual((kills, saves), (0, 1))
+
+    def guarded(self, *results):
+        """page.goto as the bot sees it; results: what each real navigation does."""
+        page = MagicMock()
+        page.is_closed.return_value = False
+        page.goto = real = MagicMock(side_effect=results)
+        A.guard_page(page)
+        return page, real
+
+    def test_site_down_does_not_restart_a_healthy_browser(self):
+        page, real = self.guarded(A.PlaywrightError("Page.goto: Timeout 30000ms exceeded."), None)
+        with patch.object(A, "kill_browser") as kill:
+            self.assertRaises(A.PlaywrightError, page.goto, "http://x/duels.php")
+        kill.assert_not_called()
+        self.assertEqual(real.call_args.args[0], "about:blank")
+
+    def test_even_an_empty_page_not_opening_restarts_browser(self):
+        slow = A.PlaywrightError("Page.goto: Timeout 30000ms exceeded.")
+        page, _ = self.guarded(slow, slow)
+        with patch.object(A, "kill_browser") as kill, patch.object(A.ctl, "relaunch", False):
+            self.assertRaises(A.RelaunchRequested, page.goto, "http://x/pets.php")
+            self.assertTrue(A.ctl.relaunch)       # tasks that swallow the error meet it again in nap()
+        kill.assert_called_once()
+
+    def first_start(self, creds):
+        """Which threads run by the time the bot first tries to log in."""
+        started = []
+        with patch.multiple(A, setup_logging=MagicMock(), show_logo=MagicMock(), remember_old_duels=MagicMock(),
+                            save_state=MagicMock(), save_stats=MagicMock(), stats_report=MagicMock(return_value=""),
+                            load_credentials=lambda: creds, ask_credentials=lambda: None, sync_playwright=MagicMock(),
+                            launch_browser=lambda *a: (MagicMock(), MagicMock()), state={"version": A.VERSION},
+                            ensure_session=MagicMock(side_effect=A.QuitRequested)), \
+             patch.object(A.threading, "Thread", side_effect=lambda target=None, **k: started.append(target) or MagicMock()), \
+             patch.object(A.ctl, "done", False), patch.object(A.ctl, "enabled", []), \
+             patch.object(A.ctl, "headless", False), patch.object(A.ctl, "has_credentials", False), \
+             patch.object(sys, "argv", ["x", "--headless"]):
+            A.main()
+        return started
+
+    def test_freeze_while_first_connecting_is_watched(self):
+        self.assertIn(A.hang_watchdog, self.first_start({"el_pastas": "x", "slaptazodis": "y"}))
+
+    def test_player_typing_the_first_login_is_not_a_freeze(self):
+        self.assertNotIn(A.hang_watchdog, self.first_start(None))
+
     def test_window_closed_by_player_still_quits_during_task(self):
         self.assertRaises(A.QuitRequested, self.task, False)
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--child"]:
-        (lost_child if sys.argv[2] in ("lost", "driver", "page_crash", "relaunch_fails") else child)(sys.argv[2])
+        lost = ("lost", "driver", "page_crash", "relaunch_fails")
+        (lost_child if sys.argv[2] in lost else busy_child if sys.argv[2] == "busy" else child)(sys.argv[2])
     else:
         unittest.main()
