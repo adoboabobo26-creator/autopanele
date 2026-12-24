@@ -17,7 +17,7 @@ import autopanele_moduliai as M
 from autopanele_qt_ui import (P, MOTION, THEMES, theme, box, frame, row, label, button, check, pixmap, refresh_icon,
                               Portrait, Toast, Celebration, Elided, Graph, HOVER, explain,
                               explain_text)
-from autopanele_qt_pages import Dashboard, Settings, Stats, Log, saving, greeting, brief
+from autopanele_qt_pages import Dashboard, Settings, Stats, Log, saving, greeting, brief, solid
 
 TONE = QTextFormat.UserProperty   # žurnalo teksto spalvos pavadinimas – pakeitus temą perdažoma pagal jį
 
@@ -134,8 +134,7 @@ class App(G.App):
         explain_text(leave,"Išeiti","Visiškai išjungia robotą. Lango kryžiukas jį tik paslepia prie laikrodžio, o darbas tęsiasi")
         main = box(gap=0)
         outer.addLayout(main,1)
-        frame(main,"stripe",0).parentWidget().setFixedHeight(3)
-        area = box(pad=(21,16,13,10),gap=13)
+        area = box(pad=(21,17,13,10),gap=13)
         main.addLayout(area,1)
         head = row(area)
         titles = box(gap=3)
@@ -362,9 +361,9 @@ class App(G.App):
         self.set_symbol(self.browser_btn,"eye" if ctl.headless else "eye_off")
         self.portrait.set_working(tone=="ok" and "vykdoma" in str(ctl.status) and self.awake())
         if self.page=="dashboard":
-            hello = greeting(ap)
-            facts = hello.split("! ",1)[-1]
-            self.sub.setText(hello,facts,facts.removeprefix("Šiandien jau "))
+            hello,facts = greeting(ap)
+            self.title.setText(hello)
+            self.sub.setText(facts,facts.removeprefix("Šiandien jau "))
         self.celebrate_level()
         self.celebrate_records()
         self.look_around()
@@ -388,17 +387,20 @@ class App(G.App):
         follow = bar.value()>=bar.maximum()-2
         cursor = QTextCursor(t.document())
         cursor.movePosition(QTextCursor.End)
+        def write(text,tone):
+            fmt = QTextCharFormat()
+            fmt.setForeground(QColor(P[tone]))
+            fmt.setProperty(TONE,tone)
+            cursor.insertText(solid(text),fmt)
         for line in s.splitlines(keepends=True):
             stamp = G.TIME_PREFIX.match(line)
             body = line[stamp.end():] if stamp else line
             color = "primary" if tag else "warn" if G.WARN_WORDS.search(body) else "gold" if G.GOLD_WORDS.search(body) else "text"
-            fmt = QTextCharFormat()
-            fmt.setForeground(QColor(P[color]))
-            fmt.setProperty(TONE,color)
-            cursor.insertText(line,fmt)
+            if stamp:
+                write(stamp[0],"muted")
+            write(body,color)
             if stamp and not tag and not body.startswith("Kitas veiksmas"):
-                feed = self.pages["dashboard"].feed
-                feed.appendPlainText(line[1:6]+"   "+brief(body))
+                self.pages["dashboard"].feed.add(line[1:6],brief(body),color)
         if follow:
             bar.setValue(bar.maximum())
 

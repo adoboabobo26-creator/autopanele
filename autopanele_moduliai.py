@@ -110,10 +110,10 @@ def active_events(ap):
 
 
 # Renginių tipai: pavadinimas ir kuriomis funkcijomis robotas skaičiuoja jų dienos smaragdus
-EVENT_NAMES = {"solitaire": ("Soliteris", "sol"), "teleport": ("Teleportas", ""), "map": ("Žemėlapis", "map"),
+EVENT_NAMES = {"solitaire": ("Soliteris", "sol"), "teleport": ("Teleportacija", ""), "map": ("Žemėlapis", "map"),
                "gifts": ("Dovanos", "gifts"), "fashion_magazine": ("Mados žurnalas", "fm"), "dice": ("Kauliukai", "dice"),
                "calendar": ("Kalendorius", ""), "blocks": ("Langeliai", "blocks"), "slot": ("Lošimų automatas", "slot"),
-               "board": ("Lentelė", "board"), "memory": ("Atmintis", "memory")}
+               "board": ("Lentelė", "board"), "memory": ("Atminties žaidimas", "memory")}
 
 
 def event_cards(ap):
@@ -340,7 +340,7 @@ TODAY = {
     "vaikinas": (["kisses"], ("bučinys", "bučiniai", "bučinių")),
     "augintiniai": (["pets"], _TIMES),
     "masina": (["car_bonus"], _BOOST),
-    "mados_taskai": (["fp_spent"], ("taškas išleistas", "taškai išleisti", "taškų išleista")),
+    "mados_taskai": (["fp_spent"], ("taškas", "taškai", "taškų")),
     "priedai": (["boost_used"], _BOOST),
     "sezonas": (["season_claims", "achievements"], _PRIZE),
     "renginys": (["memory_games", "dice_games", "blocks_games", "board_squares", "map_opened", "fm_opened",

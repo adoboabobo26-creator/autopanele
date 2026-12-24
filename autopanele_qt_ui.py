@@ -91,11 +91,11 @@ def theme(root, name):
     QDialog { background:@surface; }
     QFrame#side { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 @side_top,stop:0.45 @sidebar);
                   border-right:1px solid @border; }
-    QFrame#stripe { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 @primary,stop:0.6 @gold,stop:1 @violet); }
-    QFrame#card, QFrame#tile { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 @surface_top,stop:1 @surface);
-                  border:1px solid @border; border-radius:14px; }
-    QFrame#tile { border-radius:12px; }
-    QFrame#tile:hover { background:@tile_hover; border-color:@faint; }
+    QFrame#card { background:@surface; border:1px solid @border; border-radius:14px; }
+    QFrame#tile { background:transparent; border:none; border-radius:9px; }
+    QFrame#tile:hover { background:@tile_hover; }
+    QFrame#cell { background:transparent; border:none; border-left:1px solid @border; }
+    QFrame#first { background:transparent; border:none; }
     QLabel { background:transparent; color:@text; border:none; }
     QLabel#sub { color:@muted; font-size:12px; }
     QLabel#title { font:700 24px "Segoe UI Variable Display","Segoe UI"; }
@@ -104,8 +104,10 @@ def theme(root, name):
     QLabel#bold { font-size:15px; font-weight:600; }
     QLabel#module { font-size:14px; font-weight:600; }
     QLabel#value { font:700 21px "Segoe UI Variable Display","Segoe UI"; }
-    QLabel#section { color:@muted; font-size:11px; font-weight:700; padding-top:6px; }
-    QLabel#pill { background:@surface2; border-radius:15px; padding:6px 13px; color:@ok; font-weight:600; }
+    QLabel#section { font-size:15px; font-weight:600; padding-top:8px; }
+    QLabel#group { color:@muted; font-size:12px; font-weight:600; padding:1px 8px 3px 8px; }
+    QLabel#when { font-size:12px; color:@text; }
+    QLabel#pill { padding:6px 8px; color:@ok; font-weight:600; }
     QLabel#status { border-top:1px solid @border; color:@muted; padding:7px 22px; font-size:12px; }
     QLabel#toast { background:@surface2; border:1px solid @soft_border; border-radius:17px; padding:8px 18px;
                    font-weight:600; }
@@ -114,6 +116,13 @@ def theme(root, name):
                   background:@surface2; font-weight:600; }
     QPushButton#small { padding:4px 10px; font-size:12px; }
     QPushButton#action { padding:4px; background:transparent; border:none; }
+    QPushButton#link, QPushButton#tab { background:transparent; border:none; border-radius:0; color:@muted; padding:5px 2px; margin-right:12px; }
+    QPushButton#tab { border-bottom:2px solid transparent; }
+    QPushButton#link:hover, QPushButton#tab:hover { background:transparent; color:@text; }
+    QPushButton#tab:checked { background:transparent; color:@text; border-bottom:2px solid @primary; }
+    QPushButton#option { text-align:left; padding:0; border-radius:12px; background:@surface; }
+    QPushButton#option:hover { background:@tile_hover; }
+    QPushButton#option:checked { background:@nav_active; border-color:@soft_border; }
     QPushButton#nav { background:transparent; color:@muted; text-align:left; padding:10px 13px; border:none; }
     QPushButton:hover, QPushButton#nav:hover, QPushButton#action:hover { background:@secondary_hover; }
     QPushButton:pressed, QPushButton#nav:pressed, QPushButton#action:pressed { background:@nav_active; }
@@ -123,7 +132,8 @@ def theme(root, name):
                           color:@on_primary; border-color:@primary; }
     QPushButton#primary:hover { background:@primary_hover; }
     QPushButton#primary:pressed { background:@primary; }
-    QPushButton:focus, QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border:1px solid @sky; }
+    QPushButton#link:focus, QPushButton#tab:focus { border:none; border-bottom:2px solid @sky; }
+    QPushButton:focus, QPushButton#option:focus, QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border:1px solid @sky; }
     QLineEdit, QSpinBox, QComboBox, QPlainTextEdit, QTableWidget {
         background:@input_bg; border:1px solid @border; border-radius:8px; padding:6px;
         selection-background-color:@sel; selection-color:@text; }
@@ -131,9 +141,10 @@ def theme(root, name):
     QComboBox::drop-down { border:0; width:24px; }
     QComboBox::down-arrow { image:none; }
     QPlainTextEdit#log { background:@log_bg; font:13px "Cascadia Mono",Consolas; padding:12px; border-radius:12px; }
-    QPlainTextEdit#feed { background:transparent; color:@muted; border:none; font-size:12px; padding:0; }
     QHeaderView::section, QComboBox QAbstractItemView, QToolTip {
         color:@text; background:@surface2; border:1px solid @border; padding:5px; }
+    QHeaderView { background:@surface2; border:none; }
+    QHeaderView::section { border:none; font-weight:600; }
     QTableWidget { gridline-color:@border; alternate-background-color:@surface; }
     QScrollBar { background:transparent; border:0; }
     QScrollBar:vertical { width:10px; }
@@ -211,6 +222,62 @@ def check(widget, enabled):
     if widget.isChecked() != enabled:
         widget.setChecked(enabled)
         refresh_icon(widget)
+
+
+def pick(layout, name, callback, symbol, tone, height=104):
+    """Kortelė-mygtukas: paspaudus parodo savo grafiką. Grąžina (mygtukas, jos turinys)."""
+    b = QPushButton()
+    b.setObjectName("option")
+    b.setCheckable(True)
+    b.setCursor(Qt.PointingHandCursor)
+    b.setAccessibleName(name)
+    b.setSizePolicy(IGNORE,QSizePolicy.Fixed)
+    b.setFixedHeight(height)
+    b.clicked.connect(lambda checked=False: callback())
+    body = box(b,gap=3,pad=(13,10,12,10))
+    head = row(body,7)
+    Symbol(head,symbol,tone,22)
+    label(head,name).setSizePolicy(IGNORE,QSizePolicy.Preferred)
+    layout.addWidget(b,1)
+    return b,body
+
+
+class Option(QPushButton):
+    """Pasirinkimas su paaiškinimu: visa kortelė – vienas mygtukas."""
+    def __init__(self, layout, title, text, callback, symbol):
+        super().__init__()
+        self.setObjectName("option")
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName(title)
+        self.setAccessibleDescription(text)
+        self.setSizePolicy(IGNORE,QSizePolicy.Preferred)
+        self.clicked.connect(lambda checked=False: callback())
+        self.symbol = symbol
+        body = box(self,gap=3,pad=(42,10,12,11))
+        self.words = [label(body,title,"bold"),label(body,text,wrap=True)]
+        body.addStretch()
+        for w in self.words:
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+            w.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Fixed)
+        layout.addWidget(self,1)
+
+    def sizeHint(self):
+        return QSize(200,self.minimumHeight())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        for w in self.words:
+            w.ensurePolished()
+        tall = self.words[1].heightForWidth(max(60,self.width()-56))
+        self.words[1].setFixedHeight(tall)
+        self.setMinimumHeight(self.words[0].sizeHint().height()+tall+26)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        icon(self.symbol,P["primary" if self.isChecked() else "muted"]).paint(p,14,12,18,18)
+        p.end()
 
 
 class Elided(QLabel):
@@ -310,7 +377,7 @@ class Tile(QFrame):
         for width,alpha in ((5,45),(1.6,230)):
             color.setAlpha(int(alpha*self.glow))
             p.setPen(QPen(color,width))
-            p.drawRoundedRect(QRectF(self.rect()).adjusted(1,1,-1,-1),11.5,11.5)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1,1,-1,-1),8.5,8.5)
         p.end()
 
 
@@ -320,7 +387,7 @@ class Switch(QAbstractButton):
         self.at, self.slide = 0.0, None
         self.setAccessibleName(title)
         self.setToolTip(title)
-        self.setFixedSize(40,23)
+        self.setFixedSize(36,20)
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.toggled.connect(self.move_knob)
@@ -344,15 +411,14 @@ class Switch(QAbstractButton):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(P["sky"]),2) if self.hasFocus() else Qt.NoPen)
-        on = mix(P["primary"],P["surface"],.22)
-        p.setBrush(QColor(mix(P["switch_off"],on,self.at)))
-        p.drawRoundedRect(QRectF(1,1,38,21),10.5,10.5)
+        # įjungta – spalvotas mygtukas ant blankaus takelio: 18 ryškių jungiklių užgožtų visą puslapį
+        rim = P["sky"] if self.hasFocus() else mix(P["switch_off"],P["primary"],self.at*.45)
+        p.setPen(QPen(QColor(rim),1.4))
+        p.setBrush(QColor(mix(P["input_bg"],P["nav_active"],self.at)))
+        p.drawRoundedRect(QRectF(1,1,34,18),9,9)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0,0,0,38))
-        p.drawEllipse(QPointF(12+16*self.at,12.6),8,8)
-        p.setBrush(Qt.white)
-        p.drawEllipse(QPointF(12+16*self.at,11.5),8,8)
+        p.setBrush(QColor(mix(P["muted"],P["primary"],self.at)))
+        p.drawEllipse(QPointF(10+16*self.at,10),5.5+self.at,5.5+self.at)
         p.end()
 
 
@@ -739,7 +805,8 @@ class Graph(QWidget):
     def draw(self, p):
         p.setRenderHint(QPainter.Antialiasing)
         w,h = self.width(),self.height()
-        color = QColor(P[self.color])
+        shade = P["gold_fill" if self.color=="gold" else self.color]
+        color = QColor(shade)
         values = [float(v or 0) for _,v,_ in self.data]
         peak = max(values)
         if h==9:
@@ -756,7 +823,7 @@ class Graph(QWidget):
         if not self.trend:
             gap = w/len(values)
             p.setPen(Qt.NoPen)
-            soft = QColor(mix(P[self.color],P["surface"],.58 if h<50 else .3))
+            soft = QColor(mix(shade,P["surface"],.58 if h<50 else .3))
             for i,v in enumerate(values):   # šiandiena – ryški, ankstesnės dienos – blankesnės
                 p.setBrush(QColor(P["track"]) if not v else color if i in (self.hover,len(values)-1) else soft)
                 size = max(2,(h-1)*v/max(peak,1))

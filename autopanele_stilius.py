@@ -11,7 +11,7 @@ THEMES = {
         "ok": "#59dfbc", "warn": "#ffa45c", "switch_off": "#514863", "sel": "#5a2d4a", "time": "#a796b1",
         "secondary_hover": "#433856", "sidebar": "#191624", "nav_active": "#46283e", "grid": "#383349",
         "track": "#39334b", "faint": "#6f5468", "banner": "#3b1f36",
-        "surface_top": "#272338", "tile_hover": "#2c2740", "soft_border": "#7d4560", "primary2": "#ff9a8b", "side_top": "#221c31",
+        "surface_top": "#272338", "tile_hover": "#2c2740", "soft_border": "#7d4560", "primary2": "#ff9a8b", "side_top": "#221c31", "gold_fill": "#ffc77e",
     },
     "light": {
         "bg": "#faf6f9", "surface": "#ffffff", "surface2": "#f6ebf2", "border": "#ebdbe4",
@@ -20,7 +20,7 @@ THEMES = {
         "ok": "#15734f", "warn": "#a84a10", "switch_off": "#e6cad7", "sel": "#f7c4da", "time": "#b48aa2",
         "secondary_hover": "#fbd3e4", "sidebar": "#ffffff", "nav_active": "#fde3ee", "grid": "#f3dbe6",
         "track": "#f6dbe7", "faint": "#d3b0c2", "banner": "#fde0ec",
-        "surface_top": "#ffffff", "tile_hover": "#fff3f9", "soft_border": "#eea9c5", "primary2": "#a02c80", "side_top": "#fff1f7",
+        "surface_top": "#ffffff", "tile_hover": "#fff3f9", "soft_border": "#eea9c5", "primary2": "#a02c80", "side_top": "#fff1f7", "gold_fill": "#d9992b",
     },
 }
 
@@ -237,6 +237,14 @@ def draw_icon(name, size, color):
     elif name == "sparkle":
         d.polygon([P(12, 2), P(14.2, 9.8), P(22, 12), P(14.2, 14.2), P(12, 22), P(9.8, 14.2), P(2, 12),
                    P(9.8, 9.8)], fill=col)
+    elif name == "dice":
+        rrect(3.5, 3.5, 20.5, 20.5, 4.5)
+        for x, y in ((8.2, 8.2), (15.8, 8.2), (12, 12), (8.2, 15.8), (15.8, 15.8)):
+            circle(x, y, 1.5, filled=True)
+    elif name == "map":
+        line((3, 6), (9, 3.5), (15, 6), (21, 3.5), (21, 18), (15, 20.5), (9, 18), (3, 20.5), (3, 6), (9, 3.5))
+        line((9, 3.5), (9, 18))
+        line((15, 6), (15, 20.5))
     elif name == "table":
         rrect(3, 4, 21, 20, 2.5)
         line((3, 9.5), (21, 9.5))

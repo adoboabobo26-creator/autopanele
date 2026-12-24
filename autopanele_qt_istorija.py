@@ -87,8 +87,9 @@ class Reveal(QWidget):
 
 class Ribbon(Reveal):
     """Kiekviena dvikova – brūkšnys: aukštas – pergalė, žemas – pralaimėjimas, auksinis – ilgiausia serija."""
+    TIMES = 20      # apačioje – pirmos ir paskutinės dvikovos laikas, tiksliai po jomis
     def __init__(self, layout):
-        super().__init__(layout,72,900)
+        super().__init__(layout,72+self.TIMES,900)
 
     def put(self, data):
         super().put(data)
@@ -97,7 +98,7 @@ class Ribbon(Reveal):
         self.setAccessibleName(f"Dvikovų eiga: {won} pergalių iš {len(data)}, ilgiausia serija {self.run[0]}")
 
     def step_width(self):
-        return min(16,self.width()/max(1,len(self.data)))
+        return min(22,self.width()/max(1,len(self.data)))
 
     def spot(self, x, y):
         i = int(x/self.step_width())
@@ -114,11 +115,18 @@ class Ribbon(Reveal):
         dx = self.step_width()
         gap = 1.5 if dx>4 else .5
         length,start = self.run
+        h -= self.TIMES
+        p.setPen(QColor(P["muted"]))
+        room = p.fontMetrics().horizontalAdvance("00:00")+4
+        end = max(dx*len(self.data),room*2+14)
+        p.drawText(QRectF(0,h+3,room,self.TIMES-3),Qt.AlignLeft|Qt.AlignBottom,self.data[0][0])
+        if len(self.data)>1:
+            p.drawText(QRectF(end-room,h+3,room,self.TIMES-3),Qt.AlignRight|Qt.AlignBottom,self.data[-1][0])
         p.setPen(Qt.NoPen)
         for i,(_,won) in enumerate(self.data[:round(len(self.data)*self.at)]):
             hot = length>=5 and start<=i<start+length
             size = h if hot else h*.62 if won else h*.16
-            color = QColor(P["gold" if hot else "primary" if won else "faint"])
+            color = QColor(P["gold_fill" if hot else "primary" if won else "faint"])
             p.setBrush(color.lighter(125) if i==self.hover else color)
             p.drawRoundedRect(QRectF(i*dx,(h-size)/2,max(1,dx-gap),size),min(2.5,dx/3),min(2.5,dx/3))
 
@@ -196,7 +204,7 @@ class Calendar(Reveal):
                 break
             cell = QRectF(i%7*dx+2,self.HEAD+i//7*self.CELL+2,dx-4,self.CELL-4)
             best = day==self.record
-            tone = P["gold"] if best else P["track"] if not v else mix(P["track"],P["primary"],.12+.88*min(1,v/peak))
+            tone = P["gold_fill"] if best else P["track"] if not v else mix(P["track"],P["primary"],.12+.88*min(1,v/peak))
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(tone) if v is not None else Qt.NoBrush)
             if v is None:
@@ -248,7 +256,7 @@ class Bars(Reveal):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(P["track"]))
             p.drawRoundedRect(QRectF(0,y+23,w,7),3.5,3.5)
-            p.setBrush(QColor(P[self.tone]))
+            p.setBrush(QColor(P["gold_fill" if self.tone=="gold" else self.tone]))
             p.drawRoundedRect(QRectF(0,y+23,max(7,w*v/self.total*self.at),7),3.5,3.5)
 
 
@@ -288,9 +296,9 @@ class Badge(QWidget):
             p.drawRoundedRect(QRectF(self.rect()).adjusted(1,0,-1,-1),10,10)
         ring = QRectF(mid-24,5,48,48)
         if b["earned"]:
-            shade = QColor(P["gold"])
+            shade = QColor(P["gold_fill"])
             shade.setAlpha(40)
-            p.setPen(QPen(QColor(P["gold"]),2.5))
+            p.setPen(QPen(QColor(P["gold_fill"]),2.5))
             p.setBrush(shade)
             p.drawEllipse(ring)
         else:
@@ -401,12 +409,7 @@ class Overview(QWidget):
         label(line,"Dvikovų eiga","bold",1)
         self.run = label(line)
         self.ribbon = Ribbon(fights)
-        ends = row(fights)
-        self.first = label(ends)
-        self.legend = label(ends,"","",1)
-        self.legend.setObjectName("sub")
-        self.legend.setAlignment(Qt.AlignCenter)
-        self.last = label(ends)
+        self.legend = label(fights)
         pair = row(body,11)
         left = frame(pair,stretch=1)
         line = row(left)
@@ -456,15 +459,12 @@ class Overview(QWidget):
         rows = H.duels(s,day)
         self.ribbon.put(rows)
         self.ribbon.setVisible(bool(rows))
-        for w in (self.first,self.last,self.run):
-            w.setVisible(bool(rows))
+        self.run.setVisible(bool(rows))
         fought = bool((days.get(day) or {}).get("arena"))
         self.legend.setText("Aukštas brūkšnys – pergalė, žemas – pralaimėjimas, auksas – ilgiausia serija" if rows else
                             "Šios dienos dvikovų eiga neišsaugota" if fought else "Tą dieną dvikovų dar nebuvo")
         if rows:
             n,start = H.best_run(rows)
-            self.first.setText(rows[0][0])
-            self.last.setText(rows[-1][0])
             text = f"{H.wins(n)} iš eilės, {rows[start][0]}–{rows[start+n-1][0]}" if n>1 else f"Dvikovų: {len(rows)}"
             if n>=10 and "01:00"<rows[start][0]<"05:00":
                 text += ". Robotas nemiegojo"

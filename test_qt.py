@@ -83,6 +83,8 @@ class WindowTest(unittest.TestCase):
             for key,status in a.pages["dashboard"].tiles.items():
                 self.assertGreater(status.width(),60)
                 self.assertNotIn("…",status.shown(),key)
+                when = a.pages["dashboard"].times[key]
+                self.assertLessEqual(when.fontMetrics().horizontalAdvance(when.text()),when.width(),key)
             self.assertIn("1 234 pergalės",a.pages["dashboard"].tiles["dvikovos"].shown())
             self.assertNotIn("…",a.sub.shown())
 
@@ -92,7 +94,10 @@ class WindowTest(unittest.TestCase):
             a.root.resize(1250,760)
             a.navigate("dashboard")
             self.paint()
-            self.assertRegex(a.pages["dashboard"].tiles["dvikovos"].shown(),r"^(Kitas – |Rytoj )\d\d:\d\d  ·  Šiandien ")
+            page = a.pages["dashboard"]
+            self.assertRegex(page.tiles["dvikovos"].shown(),r"^Šiandien \d+ pergal")
+            self.assertRegex(page.times["dvikovos"].text(),r"^\d\d:\d\d$")
+            self.assertRegex(page.states["dvikovos"],r"^Kitas – .*\d\d:\d\d$")
         a.root.resize(1000,640)
 
     def test_settings_line_up_in_one_column(self):
@@ -145,14 +150,14 @@ class WindowTest(unittest.TestCase):
             while block.isValid():
                 it = block.begin()
                 while not it.atEnd():
-                    out[it.fragment().text()[11:]] = it.fragment().charFormat().foreground().color().name()
+                    out[it.fragment().text()] = it.fragment().charFormat().foreground().color().name()
                     it += 1
                 block = block.next()
             return out
         for _ in range(2):
             a.toggle_theme()
             got = colours()
-            for text,tone in (("BP energija: 5","text"),("Arenos pergale","gold"),("Klaida","warn")):
+            for text,tone in (("[10:00:00] ","muted"),("BP energija: 5","text"),("Arenos pergale","gold"),("Klaida","warn")):
                 self.assertEqual(got[text],ui.P[tone])
 
     def test_saving_and_state(self):
@@ -193,13 +198,62 @@ class WindowTest(unittest.TestCase):
                          "Arenos pergalė: taškai +5, raktai +15")
         self.assertEqual(brief("Pabučiuotas vaikinas +1 | šią sesiją 2 | iš viso 73"),"Pabučiuotas vaikinas +1")
 
+    def event_state(self, *kinds):
+        """Boards as the bot notes them, one event per kind."""
+        now = time.time()
+        looks = {"solitaire":dict(columns=[[[4,1],[9,0]],[],[[2,0]]],zone="Mados forma",have=1,total=7),
+                 "teleport":dict(grid="x.o*"*30+".",width=11,zone="Žiemos rūmai",have=31,total=37),
+                 "calendar":dict(grid="x"*24+".",width=5,have=24,total=25), "dice":{}, "naujas":{}}
+        keys = {k:k+":/x" for k in kinds}
+        return dict(events_now=[dict(key=keys[k],type=k,title="Didysis Kalėdų pokylis",name="Naujovė",ends=now+90000) for k in kinds],
+                    boards={k:dict(looks[k],key=keys[k],at=now) for k in kinds if looks[k]},event_next={k:now+900 for k in keys.values()})
+
+    def test_running_events_are_drawn(self):
+        a = self.app
+        page = a.pages["dashboard"]
+        a.navigate("dashboard")
+        with patch.object(a.ap.ctl,"enabled",[m for m in a.ap.TASKS if m!="mados_masina"]):
+            for kinds in (["solitaire","teleport","calendar","dice"],["teleport"],["solitaire","dice","naujas"],[]):
+                for width in (1000,1250,1700):
+                    with self.subTest(kinds=kinds,width=width), patch.dict(a.ap.state,self.event_state(*kinds)):
+                        a.root.resize(width,700)
+                        a.refresh_status()
+                        self.paint()
+                        cards = [c for c in page.events.items if c.isVisibleTo(a.root)]
+                        self.assertEqual([c.card["type"] for c in cards],kinds)
+                        self.assertEqual(page.events.isVisibleTo(a.root),bool(kinds))
+                        for c in cards:
+                            self.assertGreater(c.width(),195)
+                            self.assertLessEqual(c.mapTo(page.events,c.rect().topRight()).x(),page.events.width())
+                            self.enter(c)
+                            self.check_card(c)
+                            self.leave(c)
+            with patch.dict(a.ap.state,self.event_state("solitaire","naujas")):
+                a.refresh_status()
+                first,new = page.events.items[:2]
+                self.assertEqual(first.progress(),"1 iš 7")
+                self.assertIn("nemoka",new.lines()[1])
+                first.click()
+                self.assertEqual(a.page,"settings")
+        a.root.resize(1000,640)
+
+    def test_feed_shows_whole_news_only(self):
+        page = self.app.pages["dashboard"]
+        with patch.object(page.feed,"rows",[]):
+            self.app.append("[10:00:00] Atidaroma /duels.php\n[10:00:01] BP energija: 5\n[10:00:02] Butas: surinkta 500\n"
+                            "[10:00:03] Arenos pergalė: taškai +5\n[10:00:04] Arenos pergalė: taškai +5\n")
+            self.assertEqual(page.feed.rows,[("10:00","Arenos pergalė: taškai +5","gold",2),("10:00","Butas: surinkta 500","text",1)])
+            self.assertLessEqual(len(page.feed.seen())*page.feed.ROW,page.feed.height())
+
     def test_signs_cover_every_module(self):
         from autopanele_qt_pages import SIGNS, TONES
+        from autopanele_qt_zaidimai import SIGN as EVENT_SIGNS
+        self.assertLessEqual(set(self.app.ap.EVENT_HANDLERS),set(EVENT_SIGNS)&set(ui.M.EVENT_NAMES))
         self.assertEqual(set(SIGNS),set(ui.M.MODULES))
         self.assertEqual(set(TONES),set(ui.M.MODULES))
         blank = bytes(48*48*4)
         from autopanele_stilius import draw_icon
-        for name in set(SIGNS.values())|{"diamond","flower","chevron","eye","eye_off","gear"}:
+        for name in set(SIGNS.values())|{"diamond","flower","chevron","eye","eye_off","gear"}|set(EVENT_SIGNS.values()):
             self.assertNotEqual(draw_icon(name,48,"#ffffff").tobytes(),blank,name)
 
     def test_running_row_is_exact(self):
@@ -308,7 +362,7 @@ class WindowTest(unittest.TestCase):
             return sum(k*(v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4)
                        for k,v in ((.2126,c.redF()),(.7152,c.greenF()),(.0722,c.blueF())))
         for t in ui.THEMES.values():
-            for tone in [t["gold"],t["track"]]+[mix(t["track"],t["primary"],i/20) for i in range(21)]:
+            for tone in [t["gold"],t["gold_fill"],t["track"]]+[mix(t["track"],t["primary"],i/20) for i in range(21)]:
                 a,b = sorted((lum(tone),lum(ink(tone))))
                 self.assertGreaterEqual((b+.05)/(a+.05),4.2,tone)
 

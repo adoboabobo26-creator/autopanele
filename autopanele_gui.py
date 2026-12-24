@@ -275,7 +275,7 @@ def notes_text(notes, limit=260):
 
 class App:
     """Lango logika, nepriklausanti nuo to, kaip langas nupieštas. Visa kita – autopanele_qt.App."""
-    PAGES = [("dashboard", "Moduliai", "grid"), ("stats", "Statistika", "chart"),
+    PAGES = [("dashboard", "Pradžia", "grid"), ("stats", "Statistika", "chart"),
              ("settings", "Nustatymai", "sliders"), ("log", "Žurnalas", "terminal")]
 
     # ----- moduliai -----
@@ -405,7 +405,7 @@ class App:
             return lambda: (self.show(), self.navigate(k))
         menu = pystray.Menu(
             pystray.MenuItem("Rodyti langą", call(self.show), default=True),
-            pystray.MenuItem("Moduliai", call(page("dashboard"))),
+            pystray.MenuItem("Pradžia", call(page("dashboard"))),
             pystray.MenuItem("Statistika", call(page("stats"))),
             pystray.MenuItem("Nustatymai", call(page("settings"))),
             pystray.Menu.SEPARATOR,

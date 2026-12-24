@@ -11,10 +11,11 @@ from PySide6.QtWidgets import (QWidget, QLabel, QGridLayout, QSpinBox, QComboBox
 import autopanele_info as info
 import autopanele_istorija as H
 import autopanele_moduliai as M
-from autopanele_qt_ui import (P, IGNORE, Scroll, Graph, Switch, Elided, Symbol, Tile, HOVER, box, row, frame, explain,
-                               explain_text, label, button, check, compact, full, icon as symbol_icon)
+from autopanele_qt_ui import (P, IGNORE, Scroll, Graph, Switch, Elided, Symbol, Tile, Option, HOVER, box, row, frame, explain,
+                               explain_text, label, button, check, pick, compact, full, icon as symbol_icon)
 
 from autopanele_qt_istorija import Away, Chase, Collection, Overview, WeekDialog
+from autopanele_qt_zaidimai import Energy, EventShelf, Feed
 
 # Modulių piktogramos (vieno stiliaus, piešiamos pačios programos) ir jų spalvos pagal grupę
 SIGNS = {"dvikovos":"swords","konkursas":"crown","prizai":"trophy","dienos_prizai":"gift","dienos_uzduotys":"quest",
@@ -54,8 +55,7 @@ def greeting(ap):
         n = int(today.get(key,0) or 0)
         if n:
             done.append(f"{full(n)} {ap.lt_plural(n,*forms)}")
-    return hello+"! "+("Šiandien jau "+" ir "
-                       .join(done) if done else "Robotas pasirūpins, kad diena būtų gera")
+    return hello+"!","Šiandien jau "+" ir ".join(done) if done else "Robotas pasirūpins, kad diena būtų gera"
 
 
 def history(ap, n):
@@ -81,23 +81,26 @@ def saving(ap, short=False):
     return "Taupo energiją "+("mašinai" if whom.startswith("mašin") else "priedams")+until
 
 
+def solid(text):
+    """Skaičių tarpai tarp tūkstančių nebeskyla į dvi eilutes."""
+    return re.sub(r"(?<=\d) (?=\d{3}\b)","\u00a0",text)
+
+
 def group(layout, title, scroll, menu, short):
-    w = label(layout,title.upper(),"section")
-    button(menu,short,lambda:scroll.jump(w),"small")
+    w = label(layout,title,"section")
+    button(menu,short,lambda:scroll.jump(w),"link")
 
 
 def presets(parent, app, details=False):
-    items = row(parent)
+    items = row(parent,9 if details else 5)
     for preset in M.PRESETS:
-        layout = frame(items, stretch=1) if details else items
-        b = button(layout," "+preset["name"],lambda p=preset:app.use_preset(p),"small",
-                   PRESET_SIGNS.get(preset["id"],"sparkle"),True)
-        explain_text(b,preset["name"],preset["desc"])
-        app.presets.append((preset["id"],b))
+        use,sign = lambda p=preset:app.use_preset(p),PRESET_SIGNS.get(preset["id"],"sparkle")
         if details:
-            label(layout,preset["desc"],wrap=True)
-    if not details:
-        items.addStretch()
+            b = Option(items,preset["name"],solid(preset["desc"]),use,sign)
+        else:
+            b = button(items," "+preset["name"],use,"small",sign,True)
+        explain_text(b,"Rinkinys „"+preset["name"]+"“",preset["desc"])
+        app.presets.append((preset["id"],b))
 
 
 def toggle(layout, app, key):
@@ -222,61 +225,69 @@ class Dashboard(QWidget):
         outer = box(self)
         self.away = Away(outer)
         self.chase = Chase(outer)
-        header = row(outer,9)
+        header = frame(outer,pad=(0,11,0,10)).parentWidget()
+        band = row(header.layout(),0)
         self.cards = {}
         for key,title,metric,tint,sign in [
                 ("level","Lygis","earn_exp","violet","star"),("dollars","Doleriai","earn_dollars","gold","coin"),
                 ("emeralds","Smaragdai","earn_emerald","ok","gem"),
                 ("diamonds","Deimantai","earn_diamonds","sky","diamond"),
                 ("arena","Arena",None,"primary","swords"),("bp","Konkursas",None,"violet","crown")]:
-            card = frame(header,pad=(11,10,11,9),stretch=1,gap=5)
+            card = frame(band,"cell" if self.cards else "first",pad=(13,0,11,0),stretch=1,gap=3)
             explain(card.parentWidget(),lambda k=key:info.stat(app.ap,k))
             top = row(card,6)
             Symbol(top,sign,tint,22)
             name = label(top,title,stretch=1)
             value = Number(card)
-            if not metric:
-                card.addSpacing(23)
-            chart = Graph(card,tint,32 if metric else 9,name="Patirtis" if key=="level" else title)
             cap = Elided(card)
             cap.quiet = True
+            card.addSpacing(3)
+            chart = Graph(card,tint,32,name="Patirtis" if key=="level" else title) if metric else Energy(card,tint)
             self.cards[key] = name,value,chart,cap,metric
         main = row(outer,11)
         outer.setStretchFactor(main,1)
         left = box()
         main.addLayout(left,1)
-        menu = row(left,5)
         self.scroller = scroll = Scroll(left)
         content = scroll.content
-        group(content,"Greiti rinkiniai",scroll,menu,"Rinkiniai")
-        presets(content,app)
-        self.tiles,self.rows,self.grids,self.cols = {},{},[],0
-        for short,(title,keys) in zip(["Arena","Diena","Pažanga","Žaidimai"],M.GROUPS):
-            group(content,title,scroll,menu,short)
+        self.events = EventShelf(content,lambda key:app.navigate("settings",key))
+        head = row(content,8)
+        label(head," Moduliai","bold",1)
+        presets(head,app)
+        self.tiles,self.times,self.states,self.rows,self.grids,self.cols = {},{},{},{},[],0
+        for title,keys in M.GROUPS:
+            card = frame(content,pad=(6,9,6,6),gap=0)
+            label(card,title,"group")
             grid = QGridLayout()
-            grid.setSpacing(6)
-            content.addLayout(grid)
+            grid.setHorizontalSpacing(10)
+            grid.setVerticalSpacing(0)
+            card.addLayout(grid)
             widgets = []
             for key in keys:
                 icon,name,desc = M.MODULES[key]
-                tile = frame(grid,pad=(9,4,12,4),kind=Tile,name="tile")
+                tile = frame(grid,pad=(7,3,8,3),kind=Tile,name="tile")
                 widget = tile.parentWidget()
-                explain(widget,lambda k=key:info.module(app.ap,k,self.tiles[k].text(),SIGNS.get(k,""),TONES[k]),450)
+                widget.setFixedHeight(35)
+                explain(widget,lambda k=key:info.module(app.ap,k,self.states[k],SIGNS.get(k,""),TONES[k]),450)
                 widgets.append(widget)
-                line = row(tile,6)
-                sign = Symbol(line,SIGNS.get(key,"sparkle"),TONES[key],26)
+                line = row(tile,5)
+                sign = Symbol(line,SIGNS.get(key,"sparkle"),TONES[key],24)
                 line.addSpacing(3)
-                label(line,name,"module").setFixedWidth(156)
+                label(line,name,"module").setFixedWidth(152)
                 status = Elided(line)
                 status.quiet = True
+                when = label(line,"","when")
+                when.setFixedWidth(38)
+                when.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+                line.addSpacing(2)
                 if key in M.FIELDS:
                     button(line,"",lambda m=key:app.navigate("settings",m),"action","gear").setToolTip("Nustatymai ir ribos")
                 button(line,"",lambda m=key:app.run_module_now(m),"action","play").setToolTip("Paleisti dabar")
+                line.addSpacing(2)
                 toggle(line,app,key)
-                self.tiles[key] = status
+                self.tiles[key],self.times[key],self.states[key] = status,when,""
                 self.rows[key] = widget,sign
             self.grids.append((grid,widgets))
-        menu.addStretch()
         # Išplėtus langą sumažėja eilučių skaičius. Qt nukerpa tuometinę
         # slinkties reikšmę, tad išsaugome naudotojo pasirinktą poziciją.
         self.preferred_offset = 0
@@ -288,7 +299,7 @@ class Dashboard(QWidget):
         scroll.resized.connect(self.reflow)
         self.reflow(510)
         right = QWidget()
-        right.setFixedWidth(280)
+        right.setFixedWidth(268)
         main.addWidget(right)
         aside = box(right)
         up = frame(aside,stretch=1)
@@ -298,8 +309,8 @@ class Dashboard(QWidget):
         live = frame(aside,stretch=1)
         head = row(live)
         label(head,"Veikla","bold",1)
-        button(head,"Žurnalas  →",lambda:app.navigate("log"),"small")
-        self.feed = plain(live,"feed",60)
+        button(head,"Visas žurnalas",lambda:app.navigate("log"),"small")
+        self.feed = Feed(live)
 
     def remember_position(self,value):
         self.preferred_offset = value
@@ -329,23 +340,20 @@ class Dashboard(QWidget):
         days = history(ap,14)
         for key,(title,value,graph,cap,metric) in self.cards.items():
             v = ap.header.get(key)
-            style = "color:"+P["muted"]+";font-size:12px;font-weight:600"
-            if title.styleSheet()!=style:
-                title.setStyleSheet(style)
             if metric:
                 text = pretty(v) if v is not None else "–"
                 data = [(d,(r or {}).get(metric,0) or 0,"") for d,r in days]
                 graph.series(data)
                 total = sum(v for _,v,_ in data)
-                cap.setText(f"+{compact(total)} /14 d." if total else "14 d. dar nieko")
+                cap.setText(f"+{compact(total)} per 14 d." if total else "Per 14 d. dar nieko")
             elif isinstance(v,dict) and v.get("max"):
                 frac = (v.get("now") or 0)/v["max"]
                 text = f'{v.get("now")} / {v["max"]}'
-                graph.series([("Energija",frac,"")])
+                graph.put(v.get("now") or 0,v["max"])
                 cap.setText("Pilna" if frac>=1 else key=="arena" and saving(ap,True) or "Kaupiasi")
             else:
                 text = "–"
-                graph.series([])
+                graph.put(0,0)
                 cap.clear()
             value.setText(text)
         now = time.time()
@@ -358,29 +366,28 @@ class Dashboard(QWidget):
             tile.set_running(key==working and self.isVisible() and self.app.awake())
             sign.set_tone(TONES[key] if key in enabled else "faint")
             ts = ap.schedule.get(key) or 0
-            brief_text = ""
+            state,short,when = "","",""
             if key not in enabled:
-                text = "Išjungtas"
+                state = "Išjungtas"
             elif key==working:
-                text = "Vyksta dabar"
+                state,when = "Vyksta dabar","dabar"
             elif ctl.takeover or ctl.paused:
-                text = "Laukia, kol baigsi" if ctl.takeover else "Pristabdyta"
+                state = "Laukia, kol baigsi" if ctl.takeover else "Pristabdyta"
             elif key=="dvikovos" and saving(ap):
-                text,brief_text = saving(ap),saving(ap,True)
-            elif ts <= now+30:
-                text = "Netrukus"
+                state,short = saving(ap),saving(ap,True)
+            elif ts<=now+30:
+                when = "tuoj"
             else:
-                lt = time.localtime(ts)
-                prefix = "Kitas – " if lt.tm_yday==time.localtime().tm_yday else "Rytoj " if ts-now<172800 else "%m-%d "
-                text = time.strftime(prefix+"%H:%M",lt)
-                brief_text = time.strftime("%H:%M",lt) if prefix=="Kitas – " else text
-            brief_text = brief_text or text
+                when = time.strftime("%H:%M" if ts-now<72000 else "%m-%d",time.localtime(ts))
             n = sum((days[-1][1] or {}).get(k,0) or 0 for k in M.TODAY[key][0])
-            if n and key in enabled:
-                done = f"{compact(n)} {M.today_unit(key,n)}"
-                status.setText(f"{text}  ·  Šiandien {done}",f"{brief_text} · {done}",brief_text)
+            done = f"{full(n)} {M.today_unit(key,n)}" if n and key in enabled else ""
+            self.states[key] = state or ("Kitas – "+(info.clock(ts) if ts>now+30 else "tuoj pat"))
+            self.times[key].setText(when)
+            if state:
+                status.setText(state+(", šiandien "+done if done else ""),state,short or state)
             else:
-                status.setText(text,brief_text)
+                status.setText("Šiandien "+done if done else "",done,f"{compact(n)} {M.today_unit(key,n)}" if done else "")
+        self.events.put(M.event_cards(ap))
         tasks = sorted(((ts,k) for k,ts in ap.schedule.copy().items() if k==working or ts and k in enabled),
                        key=lambda t:(t[1]!=working,t))
         rows = []
@@ -422,22 +429,21 @@ class Choice(QComboBox):
 
 
 class Settings(QWidget):
-    NAMES = 262        # nustatymų pavadinimų stulpelio plotis
+    ABOUT,NAMES = 244,166        # kairėje – kas tai per modulis, dešinėje – jo nustatymų pavadinimai ir valdikliai
 
     def __init__(self,app):
         super().__init__()
         self.app = app
         self.fields,self.groups,self.cards = {},{},{}
         layout = box(self)
-        menu = row(layout)
+        menu = row(layout,6)
         self.scroller = scroll = Scroll(layout)
         body = scroll.content
         group(body,"Greiti rinkiniai",scroll,menu,"Rinkiniai")
         presets(body,app,True)
-        group(body,"Bendros ribos",scroll,menu,"Bendros ribos")
-        general = frame(body)
-        self.make_fields(general,M.GLOBAL_FIELDS)
-        label(general,"Deimantų robotas niekada neleidžia – nei su ribomis, nei be jų.")
+        group(body,"Bendra riba",scroll,menu,"Bendra riba")
+        fields = self.split(frame(body),"Visiems moduliams","Deimantų robotas niekada neleidžia – nei su ribomis, nei be jų.")[1]
+        self.make_fields(fields,M.GLOBAL_FIELDS)
         group(body,"Modulių parinktys",scroll,menu,"Modulių parinktys")
         for _,keys in M.GROUPS:
             for m in keys:
@@ -446,13 +452,11 @@ class Settings(QWidget):
                 icon,title,desc = M.MODULES[m]
                 card = frame(body)
                 self.cards[m] = card.parentWidget()
-                head = row(card)
-                Symbol(head,SIGNS.get(m,"sparkle"),TONES[m])
-                label(head,title,"bold",1)
+                head,right = self.split(card,title,desc,m)
                 toggle(head,app,m)
-                label(card,desc,wrap=True)
                 groupbox = QWidget()
-                card.addWidget(groupbox)
+                right.addWidget(groupbox)
+                right.addStretch()
                 self.groups[m] = groupbox
                 fields = box(groupbox)
                 self.make_fields(fields,M.FIELDS[m])
@@ -460,22 +464,36 @@ class Settings(QWidget):
                     self.events = label(fields,wrap=True)
         group(body,"Programa",scroll,menu,"Programa")
         menu.addStretch()
-        program = frame(body)
-        actions = row(program)
-        self.theme = button(actions,"Šviesi tema",app.toggle_theme,"small",check=True)
-        self.browser = button(actions,"Slėpti naršyklę",app.toggle_browser,"small")
-        self.auto = button(actions,"Paleisti kartu su Windows",lambda:app.set_autostart(self.auto.isChecked()),"small",check=True)
-        actions.addStretch()
-        version = row(program)
-        label(version,f"AutoPanelė v{app.ap.VERSION}","bold",1)
-        button(version,"Tikrinti atnaujinimus",lambda:app.check_updates(True))
-        label(program,"Perėmus kontrolę robotas sustoja ir atidaro žaidimą. Grąžinus kontrolę darbas tęsiamas.",wrap=True)
+        program = row(frame(body))
+        self.theme = button(program,"Šviesi tema",app.toggle_theme,"small",check=True)
+        self.browser = button(program,"Slėpti naršyklę",app.toggle_browser,"small")
+        self.auto = button(program,"Paleisti kartu su Windows",lambda:app.set_autostart(self.auto.isChecked()),"small",check=True)
+        program.addStretch()
+        label(program,f"Versija {app.ap.VERSION}")
+        button(program,"Tikrinti atnaujinimus",lambda:app.check_updates(True),"small")
+
+    def split(self,card,title,desc,sign=None):
+        """Kortelė iš dviejų dalių: kairėje – pavadinimas ir paaiškinimas, dešinėje – valdikliai."""
+        line = row(card,18)
+        about = QWidget()
+        about.setFixedWidth(self.ABOUT)
+        line.addWidget(about)
+        words = box(about,gap=5)
+        head = row(words)
+        if sign:
+            Symbol(head,SIGNS.get(sign,"sparkle"),TONES[sign])
+        label(head,title,"bold",1)
+        label(words,desc,wrap=True)
+        words.addStretch()
+        right = box()
+        line.addLayout(right,1)
+        return head,right
 
     def make_fields(self,parent,fields):
         for kind,key,title,options in fields:
             holder = QWidget()
             parent.addWidget(holder)
-            line = box(holder,True,7)
+            line = box(holder,True,8)
             name = label(line,title,"",wrap=True)   # visi valdikliai prasideda viename stulpelyje
             name.setFixedWidth(self.NAMES)
             if kind in ("decks","stats"):
@@ -485,7 +503,7 @@ class Settings(QWidget):
                 control = {}
                 for i,(n,text) in enumerate(choices):
                     b = button(grid,text,lambda k=key:self.edit(k),"small",check=True)
-                    columns = 10 if kind=="decks" else 3
+                    columns = 5 if kind=="decks" else 2
                     grid.addWidget(b,i//columns,i%columns)
                     control[n] = b
                 line.addStretch()
@@ -495,7 +513,7 @@ class Settings(QWidget):
                     control.setLocale(QLocale(QLocale.Lithuanian))     # 30 000, ne 30,000
                     control.setRange(0,2147483647)
                     control.setGroupSeparatorShown(True)
-                    control.setFixedWidth(126)
+                    control.setFixedWidth(108)
                     control.setButtonSymbols(QSpinBox.NoButtons)
                     control.editingFinished.connect(lambda k=key:self.edit(k))
                     line.addWidget(control)
@@ -575,20 +593,20 @@ class Stats(QWidget):
         super().__init__()
         self.app,self.days,self.metric_index = app,30,0
         layout = box(self)
-        head = row(layout)
-        self.ranges = {n:button(head,f"{n} d.",lambda d=n:self.select(days=d),"small",check=True) for n in (7,30,90)}
-        self.week = button(head," Savaitės kortelė",lambda:WeekDialog(app).exec(),"small","gift")
-        explain_text(self.week,"Savaitės kortelė","Paveikslėlis su svarbiausiais savaitės skaičiais. Galima nukopijuoti ir nusiųsti draugams")
-        head.addStretch()
+        head = row(layout,6)
         self.views = []
         for i,name,text in ((0,"Apžvalga","Kas įdomiausio nutiko: dienos istorija, dvikovos ir kalendorius"),
                             (4,"Ženkliukai","Visi pelnyti ir dar laukiantys ženkliukai"),
                             (1,"Grafikai","Kiekvienas skaičius diena po dienos"),
                             (2,"Lentelė","Visos dienos lentelėje, galima rikiuoti pagal stulpelį"),
                             (3,"Renginiai","Kiek smaragdų išleista kiekvienam renginiui ir kas gauta")):
-            b = button(head,name,lambda v=i:self.select(view=v),"small",check=True)
+            b = button(head,name,lambda v=i:self.select(view=v),"tab",check=True)
             explain_text(b,name,text)
             self.views.append((i,b))
+        head.addStretch()
+        self.ranges = {n:button(head,f"{n} d.",lambda d=n:self.select(days=d),"small",check=True) for n in (7,30,90)}
+        self.week = button(head," Savaitės kortelė",lambda:WeekDialog(app).exec(),"small","gift")
+        explain_text(self.week,"Savaitės kortelė","Paveikslėlis su svarbiausiais savaitės skaičiais. Galima nukopijuoti ir nusiųsti draugams")
         self.stack = QStackedWidget()
         layout.addWidget(self.stack,1)
         story = QWidget()
@@ -599,10 +617,9 @@ class Stats(QWidget):
         body = Scroll(box(charts)).content
         cards = row(body)
         self.values = []
-        for i,(_,name,_,_) in enumerate(self.metrics):
-            card = frame(cards,pad=10,stretch=1)
-            explain(card.parentWidget(),lambda k=("dollars","emeralds","arena","bp")[i]:info.stat(app.ap,k))
-            b = button(card," "+name,lambda k=i:self.select(metric=k),"small",("coin","gem","swords","crown")[i],True)
+        for i,(_,name,tone,_) in enumerate(self.metrics):
+            b,card = pick(cards,name,lambda k=i:self.select(metric=k),("coin","gem","swords","crown")[i],tone)
+            explain(b,lambda k=("dollars","emeralds","arena","bp")[i]:info.stat(app.ap,k))
             self.values.append((b,label(card,"–","value"),label(card,wrap=True)))
         feature = frame(body)
         line = row(feature)
@@ -634,6 +651,7 @@ class Stats(QWidget):
         self.events.setAlternatingRowColors(True)
         self.events.setShowGrid(False)
         self.events.verticalHeader().hide()
+        self.events.horizontalHeader().setStretchLastSection(True)
         self.stack.addWidget(self.events)
         badges = QWidget()
         self.stack.addWidget(badges)

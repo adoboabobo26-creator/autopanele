@@ -221,6 +221,27 @@ def module(ap, key, now_text, icon, tone):
             "foot": "▶ paleidžia iš karto, jungiklis įjungia arba išjungia"}
 
 
+def event(card, icon):
+    """Vykstantis renginys: kas surinkta, kada baigsis ir kada robotas vėl žais."""
+    rows = []
+    if card.get("zone"):
+        rows.append(("Zona", card["zone"]))
+    if card.get("total") and card.get("have") is not None:
+        rows.append(("Užbaigta linijų" if card["type"] == "mados_masina" else "Atidaryta dienų" if card["type"] == "calendar"
+                     else "Surinkta zonoje", of(card["have"], card["total"])))
+    if card.get("ends"):
+        rows.append(("Baigsis", f"{clock(card['ends'])}, po {H.span(max(60, card['ends'] - time.time()))}"))
+    if card.get("next"):
+        rows.append(("Robotas vėl žais", clock(card["next"]) if card["next"] > time.time() + 60 else "tuoj pat"))
+    if card.get("limit"):
+        rows.append(("Šiandien išleista", f"{num(card['spent'])} iš {num(card['limit'])} smaragd."))
+    foot = "Spustelėk ir pamatysi nustatymus"
+    if card.get("at"):
+        foot = f"Lenta tokia, kokią robotas matė {clock(card['at'])}. " + foot
+    return {"title": card["name"], "sub": card["title"] if card["known"] else "Šio renginio robotas dar nemoka žaisti",
+            "rows": rows, "icon": icon, "tone": "gold", "foot": foot}
+
+
 def upcoming(ap, key, icon, tone):
     ts = ap.schedule.get(key) or 0
     left = ts - time.time()
