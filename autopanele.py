@@ -2316,7 +2316,7 @@ def drop_stuck_page(page):
         kill_browser()
     except Exception:
         log.exception("Užstrigusios naršyklės sustabdyti nepavyko")
-    raise RelaunchRequested
+    raise BrowserLost   # jei puslapis stringa vos paleidus, main() prieš kitą bandymą palaukia
 
 
 def closed_page_error(page):
@@ -7070,8 +7070,9 @@ def main():
                             _drama_task_feed.flush(timeout=20)
                         break  # čia patenkama tik su --once
                     except BrowserLost:
+                        if not ctl.relaunch:   # kitaip priežastį jau parašė drop_stuck_page
+                            log.warning("Naršyklė netikėtai dingo (gal kompiuteriui trūko atminties) – ji paleidžiama iš naujo.")
                         ctl.relaunch = False
-                        log.warning("Naršyklė netikėtai dingo (gal kompiuteriui trūko atminties) – ji paleidžiama iš naujo.")
                         wait = time.monotonic() - launched < RELAUNCH_WAIT_SEC   # dingsta vos paleista – neskubama
                     except RelaunchRequested:
                         ctl.relaunch = False  # ir taip paleidžiama iš naujo – antras kartas nereikalingas

@@ -346,6 +346,27 @@ class SafetyNetTest(unittest.TestCase):
             self.assertTrue(A.ctl.relaunch)       # tasks that swallow the error meet it again in nap()
         kill.assert_called_once()
 
+    def test_page_stuck_right_after_every_start_is_not_restarted_without_a_pause(self):
+        waits, starts = [], []
+
+        def session(page, *a, **k):
+            starts.append(1)
+            if len(starts) == 3:
+                raise A.QuitRequested
+            A.drop_stuck_page(page)
+        with patch.multiple(A, setup_logging=MagicMock(), show_logo=MagicMock(), remember_old_duels=MagicMock(),
+                            save_state=MagicMock(), save_stats=MagicMock(), stats_report=MagicMock(return_value=""),
+                            load_credentials=lambda: {"el_pastas": "x", "slaptazodis": "y"}, sync_playwright=MagicMock(),
+                            launch_browser=lambda *a: (MagicMock(), MagicMock()), state={"version": A.VERSION},
+                            ensure_session=session, kill_browser=MagicMock(), wait_to_relaunch=lambda: waits.append(1)), \
+             patch.object(A.threading, "Thread"), patch.object(A.ctl, "done", False), patch.object(A.ctl, "enabled", []), \
+             patch.object(A.ctl, "headless", False), patch.object(A.ctl, "has_credentials", False), \
+             patch.object(A.ctl, "relaunch", False), patch.object(sys, "argv", ["x", "--headless"]), \
+             self.assertLogs(A.log, "WARNING") as logs:
+            A.main()
+        self.assertEqual((len(starts), len(waits)), (3, 2))
+        self.assertEqual(len(logs.output), 2)                   # one message per restart, not two
+
     def first_start(self, creds):
         """Which threads run by the time the bot first tries to log in."""
         started = []
