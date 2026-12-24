@@ -1,6 +1,5 @@
-Svarbi pataisa: kompiuteriui pritrūkus atminties robotas nebesustoja tyliai – naršyklė paleidžiama iš naujo.
-Užstrigęs žaidimo puslapis pastebimas per kelias sekundes (anksčiau – per 4 minutes), o kol laukiama kito darbo, paslėpta naršyklė neapkrauna kompiuterio.
-Nauja Statistika: dienos dvikovų eiga, patirties kalendorius, ženkliukai ir savaitės kortelė, kurią galima nusiųsti draugams.
-Užvedus pelę ant kortelės, modulio ar grafiko parodomas trumpas paaiškinimas.
-Tvarkingesnis langas: nustatymai viename stulpelyje, mažame lange tekstai nebenukerpami, žurnale – suprantami pavadinimai.
-Saugesni atnaujinimai: nauja versija pirma patikrinama, o jei nepasileidžia – lieka dabartinė.
+Soliteris žaidžiamas protingiau: robotas įsimena matytas kortas, žino, kokios dar liko kaladėje, ir smaragdų nebeleidžia, kai dovanų pasiekti nebeįmanoma.
+Pradžios lange – vykstančių renginių lentos: matai soliterio kortas, atidarytus langelius, kiek surinkta ir kiek liko laiko.
+Teleportacijos ir mados žurnalo bandymai nebeprarandami: robotas grįžta prieš jiems prisipildant ir dar kartą prieš pat zonos pabaigą.
+Mados žurnale langeliai renkami tiksliau, o mados mašina nebeleidžia arenos energijos, kai laimėti mažai vilties.
+Ramesnis ir aiškesnis langas: nustatymai telpa per pusę trumpesniame puslapyje, veiklos sąraše – tik tai, kas svarbu.
