@@ -4,6 +4,7 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 import autopanele as A
+import autopanele_moduliai as MOD
 from renginiai import automatas as SL, mados_masina as MM, mados_zurnalas as FM, soliteris as S
 
 
@@ -266,6 +267,76 @@ class TimingTest(unittest.TestCase):
     def test_slot_lives_never_stay_full(self):
         self.assertEqual(SL.slot_wait(have=0, mx=5, nxt=600), 600 + 3 * SL.SLOT_TRY_SEC + A.COOLDOWN_BUFFER_SEC)
         self.assertEqual(SL.slot_wait(have=4, mx=5, nxt=600), 600 + A.COOLDOWN_BUFFER_SEC)
+
+
+class BoardNotesTest(unittest.TestCase):
+    """What the window needs to draw the small boards – noted by the bot, read by the window."""
+    def setUp(self):
+        self.state = {}
+        for p in (patch.object(A, "state", self.state), patch.object(A, "save_state", MagicMock())):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_solitaire_board_is_noted(self):
+        game = FakeSolitaire(3, free=1, stock=8, game_timer="03:59:00", zone=2)
+        _, state, _ = SolitaireGameTest.play(self, game)
+        note = state["boards"]["solitaire"]
+        self.assertEqual((note["have"], note["total"], note["zone"]), (game.zone, 7, "Zona"))
+        self.assertEqual([[c[0] for c in col] for col in note["columns"]], [[c["rank"] for c in col] for col in game.cols])
+        self.assertEqual(sum(c[1] for col in note["columns"] for c in col), sum(c["gift"] for col in game.cols for c in col))
+
+    def test_zone_progress_grows_with_found_items(self):
+        page = MagicMock()
+        classes = [["opened", "reward"], ["opened", "empty"], [], ["opened", "miss"]]
+        page.evaluate.side_effect = lambda js, *a: ({"cols": 2, "squares": classes} if js == A.GRID_READ_JS else
+                                                    dict(zone="Rūmai", tries=1, max_tries=3, next_try="19:00", stay="05:00:00"))
+        self.state["tp_target"] = {"name": "Rūmai", "have": 31, "total": 37}
+        with patch.object(A, "grid_event_task", MagicMock()):
+            A.play_zone(page)
+        note = self.state["boards"]["teleport"]
+        self.assertEqual((note["zone"], note["have"], note["total"], note["width"], note["grid"]), ("Rūmai", 32, 37, 2, "xo.o"))
+
+    def test_running_events_and_their_ends_are_listed(self):
+        page = MagicMock()
+        page.evaluate.return_value = [
+            {"type": "solitaire", "href": "/events/solitaire.php?event_id=5", "title": "Siluetas", "kind": "Soliteris", "left": 7200, "flashback": False},
+            {"type": "dice", "href": "/events/dice.php?event_id=6", "title": "Perlai", "kind": "Kauliukai", "left": None, "flashback": True}]
+
+        def play(page, ev, href):
+            if ev["type"] == "solitaire":
+                A.note_board("solitaire", columns=[], have=1, total=7)
+            return 600
+        self.state["boards"] = {"map": {"have": 3}, "mados_masina": {"grid": "x"}, "dice": {"have": 9, "key": "dice:/events/dice.php?event_id=1"}}
+        with patch.multiple(A, on_game_site=lambda p: True, catalog_event_types=lambda p: False, flashback_slot_free=lambda p: False,
+                            open_page=MagicMock(), event_play=play):
+            A.event_task(page)
+        now = self.state["events_now"]
+        self.assertEqual([(e["type"], e["title"], e["name"]) for e in now], [("solitaire", "Siluetas", "Soliteris"), ("dice", "Perlai", "Kauliukai")])
+        self.assertAlmostEqual(now[0]["ends"], time.time() + 7200, delta=5)
+        self.assertIsNone(now[1]["ends"])
+        self.assertEqual(set(self.state["boards"]), {"solitaire", "mados_masina"})       # ended or another event's boards are forgotten
+        self.assertEqual(self.state["boards"]["solitaire"]["key"], now[0]["key"])
+
+    def test_cards_for_the_window(self):
+        now = time.time()
+        key = "solitaire:/events/solitaire.php?event_id=5"
+        self.state.update(events_now=[{"key": key, "type": "solitaire", "title": "Siluetas", "name": "Soliteris", "ends": now + 90000},
+                                      {"key": "map:/x", "type": "map", "title": "Miestas", "name": "", "ends": now - 5}],
+                          boards={"solitaire": {"key": key, "columns": [[[5, 1]]], "have": 1, "total": 7, "zone": "Forma", "at": now},
+                                  "mados_masina": {"grid": "x" * 25, "width": 5, "have": 2, "total": 13, "at": now}},
+                          event_next={key: now + 600}, sol_daily_emeralds=300, sol_spent={"day": A.game_day(), "em": 90})
+        with patch.object(A.ctl, "enabled", ["renginys", "mados_masina"]):
+            cards = MOD.event_cards(A)
+        self.assertEqual([c["type"] for c in cards], ["solitaire", "mados_masina"])      # the finished one is gone
+        c = cards[0]
+        self.assertEqual((c["name"], c["title"], c["zone"], c["have"], c["total"], c["next"], c["spent"], c["limit"]),
+                         ("Soliteris", "Siluetas", "Forma", 1, 7, now + 600, 90, 300))
+        with patch.object(A.ctl, "enabled", []):
+            self.assertEqual(MOD.event_cards(A), [])
+        self.state.clear()
+        self.state["events_seen"] = [key]                                                 # just updated: only the old list is known
+        with patch.object(A.ctl, "enabled", ["renginys"]):
+            self.assertEqual([(c["name"], c["have"]) for c in MOD.event_cards(A)], [("Soliteris", None)])
 
 
 class TileTest(unittest.TestCase):

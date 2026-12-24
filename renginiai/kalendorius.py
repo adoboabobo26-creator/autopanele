@@ -80,7 +80,8 @@ def _calendar(page, event_id, spy):
         rw = (m.get("rewards") or {})
         names = [x.get("tooltip") or x.get("type_name") or x.get("name") or "?" for x in
                  (rw.get("regular") or []) + (rw.get("final") or [])]
-        amounts = [f"{x.get('name')} {x['amount']}" for x in rw.get("regular") or [] if x.get("amount")]
+        amounts = [f"{x.get('name') or x.get('type_name') or x.get('tooltip') or 'prizas'} {x['amount']}" for x in rw.get("regular") or [] if x.get("amount")]
+        d["open"] = True
         opened.append(f"{d['id']} d.: " + ", ".join(amounts or names or ["prizas"]))
         ap.count("calendar_days", note=f"„{title}“ {d['id']} diena")
         if rw.get("final"):
@@ -88,5 +89,7 @@ def _calendar(page, event_id, spy):
         ap.nap(2)
     if opened:
         ap.log.info("Kalendorius „%s“: atidaryta – %s.", title, "; ".join(opened))
+    ap.note_board("calendar", have=sum(bool(d.get("open")) for d in days), total=len(days), width=5,
+                  grid="".join("x" if d.get("open") else "." for d in days))
     soon = [int(d["time_to_free_open"]) for d in days if not d.get("open") and (d.get("time_to_free_open") or 0) > 0]
     return (min(soon) + ap.COOLDOWN_BUFFER_SEC) if soon else 6 * 3600

@@ -1136,6 +1136,18 @@ def save_state():
         log.warning("Nepavyko išsaugoti būsenos: %s", e)
 
 
+def note_board(kind, **facts):
+    """
+    Kas dabar renginio lentoje – iš to programos langas nupiešia jos miniatiūrą. have/total/zone – kiek zonoje surinkta;
+    grid – langeliai iš eilės („x“ rastas, „*“ pradėtas, „o“ tuščias, „.“ neatidarytas) po width eilutėje;
+    columns – soliterio stulpeliai [[vertė, ar po korta dovana], ...].
+    """
+    if not isinstance(state.get("boards"), dict):
+        state["boards"] = {}
+    state["boards"][kind] = dict(facts, at=time.time())
+    save_state()
+
+
 def next_reset_ts():
     now = datetime.now()
     reset = now.replace(hour=DAILY_RESET[0], minute=DAILY_RESET[1], second=30, microsecond=0)
@@ -4915,6 +4927,14 @@ def play_zone(page):
              info.get("tries") if info.get("tries") is not None else "?", info.get("max_tries") or "?",
              f", kitas po {fmt_duration(next_try)}" if next_try else "",
              f", zonoje liko {fmt_duration(stay)}" if stay else "")
+    grid = page.evaluate(GRID_READ_JS, SEL_GRID_SQUARE) or {}
+    kinds = [square_kind(c) for c in grid.get("squares") or []]
+    trip = state.get("tp_target") or {}      # kiek zonoje turėta prieš kelionę; šios kelionės lenta – nauja
+    known = trip.get("name") == info.get("zone") or not info.get("zone")
+    note_board("teleport", zone=info.get("zone") or trip.get("name") or "", width=grid.get("cols") or 11,
+               grid="".join({"found": "x", "cold": "o", "warm": "o"}.get(k, ".") for k in kinds),
+               have=trip["have"] + kinds.count("found") if trip and known else None,
+               total=trip["total"] if trip and known else None)
     return tries_wait(info.get("tries"), info.get("max_tries"), next_try, 20 * 60, stay)
 
 
@@ -4984,6 +5004,7 @@ def teleport_travel(page):
                   [SEL_TP_ZONE, target["i"]])
     count("clicks", quiet=True)
     count("teleport_trips", note=target["name"])
+    state["tp_target"] = {"name": target["name"], "have": target["have"], "total": target["total"]}
     nap(3)
     return True, 0
 
@@ -5170,7 +5191,7 @@ def fm_credits(page):
 from renginiai.mados_zurnalas import (  # noqa: E402,F401
     FM_DAILY_EMERALDS, FM_EXTEND_BEFORE_MIN, FM_TRY_SEC, FM_MAX_ACTIONS, FM_FIGURES, FM_SQUARE_SEL, fm_orientations,
     fm_placements, fm_density, fm_odds, fm_choose, fm_wait, fm_booster_target, fm_spent_today, fm_add_spent, fm_daily_limit, fm_parse,
-    fm_figures_left, fm_drag, FM_ENTER_TIMEOUT, fm_enter_button, fashion_magazine_task, _fashion_magazine,
+    fm_figures_left, fm_figures_total, fm_drag, FM_ENTER_TIMEOUT, fm_enter_button, fashion_magazine_task, _fashion_magazine,
     fm_time_left, fm_extend_reserve, fm_extend_price_text, fm_extend_note, FM_EXTEND_CONFIRM_JS, fm_extend,
     fm_after_open,
 )
@@ -5407,6 +5428,11 @@ def choose_flashback(page, busy_types):
     return pick["title"]
 
 
+def event_href(ev):
+    u = urlparse(ev["href"])
+    return u.path + ("?" + u.query if u.query else "")
+
+
 def event_task(page):
     """
     Pagal viršutinę renginių juostą nustato vykstančius renginius ir žaidžia VISUS, kuriuos moka (pvz. soliteris ir
@@ -5429,14 +5455,15 @@ def event_task(page):
     if not events:
         log.info("Renginio viršutinėje juostoje nerasta – tikrinsiu po 6 val.")
         return 6 * 3600
+    state["events_now"] = [{"key": f'{ev["type"]}:{event_href(ev)}', "type": ev["type"], "title": ev["title"] or "",
+                            "name": ev["kind"] or "", "ends": time.time() + ev["left"] if ev["left"] else None} for ev in events]
     seen = state.get("events_seen")
     if not isinstance(seen, list):
         seen = [state["event_seen"]] if state.get("event_seen") else []
     nexts = state.get("event_next") if isinstance(state.get("event_next"), dict) else {}
     waits = []
     for ev in events:
-        u = urlparse(ev["href"])
-        href = u.path + ("?" + u.query if u.query else "")
+        href = event_href(ev)
         key = f'{ev["type"]}:{href}'
         if key not in seen:
             seen.append(key)
@@ -5455,13 +5482,19 @@ def event_task(page):
         if due > time.time() + 30:
             waits.append(due - time.time())
             continue
+        started = time.time()
         wait = event_play(page, ev, href)
+        board = (state.get("boards") or {}).get(ev["type"])
+        if board and board.get("at", 0) >= started:
+            board["key"] = key
         wait = wait if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0 else 30 * 60
         if ev["left"]:
             wait = min(wait, ev["left"] + 60)
         nexts[key] = time.time() + wait
         waits.append(wait)
     keys_now = {f'{e["type"]}:{urlparse(e["href"]).path}' for e in events}
+    boards, live = state.get("boards") or {}, {e["key"] for e in state["events_now"]}
+    state["boards"] = {k: b for k, b in boards.items() if k == "mados_masina" or b.get("key") in live}
     state["events_seen"] = [k for k in seen if k.split("?")[0] in keys_now][-10:]
     state["event_next"] = {k: v for k, v in nexts.items() if k.split("?")[0] in keys_now}
     save_state()

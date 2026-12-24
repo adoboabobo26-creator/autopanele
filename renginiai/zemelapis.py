@@ -280,6 +280,9 @@ def map_task(page, path):
         st = after
         ap.random_delay()
         st = page.evaluate(MAP_STATE_JS, ap.SEL_GRID_SQUARE)
+    hits = set(cells.get("hits", []))
+    ap.note_board("map", width=11, have=st["found"], total=37,
+                  grid="".join("x" if i in hits and o else "o" if o else "." for i, o in enumerate(st["opened"])))
     if flips:
         ap.log.info("Žemėlapis: atversta %d (rasta %d), zonoje surinkta %s/37 | šiandien išleista %d/%d smaragd.",
                  flips, found_now, st["found"] if st["found"] is not None else "?", map_spent_today(), limit)

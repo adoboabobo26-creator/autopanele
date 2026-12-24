@@ -3,6 +3,7 @@ AutoPanelė moduliai: sąrašas su aprašymais, nustatymų laukai, paruošti rin
 ir jų pritaikymas veikiančiam robotui (be lango – kad būtų galima patikrinti atskirai).
 """
 
+import time
 from autopanele_istorija import lt_plural
 
 # ----------------------------------------------------------------------------
@@ -106,6 +107,41 @@ def active_events(ap):
     if not isinstance(seen, list) or not seen:
         return None
     return {str(k).split(":", 1)[0] for k in seen}
+
+
+# Renginių tipai: pavadinimas ir kuriomis funkcijomis robotas skaičiuoja jų dienos smaragdus
+EVENT_NAMES = {"solitaire": ("Soliteris", "sol"), "teleport": ("Teleportas", ""), "map": ("Žemėlapis", "map"),
+               "gifts": ("Dovanos", "gifts"), "fashion_magazine": ("Mados žurnalas", "fm"), "dice": ("Kauliukai", "dice"),
+               "calendar": ("Kalendorius", ""), "blocks": ("Langeliai", "blocks"), "slot": ("Lošimų automatas", "slot"),
+               "board": ("Lentelė", "board"), "memory": ("Atmintis", "memory")}
+
+
+def event_cards(ap):
+    """Dabar vykstantys žaidimai langui: pavadinimas, lenta, kiek surinkta, kada baigsis ir kada robotas vėl žais."""
+    state, now, out = ap.state, time.time(), []
+    boards = state.get("boards") if isinstance(state.get("boards"), dict) else {}
+    if "renginys" in ap.ctl.enabled:
+        events = state.get("events_now")
+        if not isinstance(events, list):      # ką tik atnaujinta – kol robotas neužsuko, žinomi tik adresai
+            events = [{"key": str(k), "type": str(k).split(":", 1)[0]} for k in state.get("events_seen") or []]
+        nexts = state.get("event_next") if isinstance(state.get("event_next"), dict) else {}
+        for ev in events:
+            ends = ev.get("ends")
+            if ends and ends < now:
+                continue
+            name, spend = EVENT_NAMES.get(ev["type"], (ev.get("name") or ev["type"], ""))
+            board = boards.get(ev["type"]) or {}
+            if board.get("key", ev["key"]) != ev["key"]:
+                board = {}
+            out.append({**board, "type": ev["type"], "name": name, "title": ev.get("title") or "", "ends": ends,
+                        "next": nexts.get(ev["key"]), "known": ev["type"] in ap.EVENT_HANDLERS,
+                        "spent": getattr(ap, spend + "_spent_today")() if spend else None,
+                        "limit": getattr(ap, spend + "_daily_limit")() if spend else None})
+    if "mados_masina" in ap.ctl.enabled and boards.get("mados_masina"):
+        out.append({**boards["mados_masina"], "type": "mados_masina", "name": "Mados mašina", "title": "Bingo lenta", "ends": None,
+                    "next": ap.schedule.get("mados_masina") or None, "known": True, "spent": None, "limit": None})
+    fields = dict.fromkeys(("have", "total", "zone", "grid", "width", "columns"))
+    return [{**fields, **card} for card in out]
 
 
 def event_catalog_text(ap):

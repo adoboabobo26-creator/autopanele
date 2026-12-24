@@ -166,6 +166,12 @@ def fm_parse(zone_info):
     return n, empty, stars, done
 
 
+def fm_figures_total(info):
+    """Kiek figūrų aktyvioje zonoje iš viso (0 – nežinoma)."""
+    zone = next((z for z in info["zones_info"] if z["id"] == info.get("active_zone_id")), None) or {}
+    return sum(len(rw.get("figures") or []) for rw in (zone.get("rewards") or {}).get("regular") or [])
+
+
 def fm_figures_left(info):
     zone = next((z for z in info["zones_info"] if z["id"] == info.get("active_zone_id")), None)
     if not zone:
@@ -269,6 +275,7 @@ def _fashion_magazine(page, path, spy):
     zi = info["zone_info"]
     figures = fm_figures_left(info)
     zone_name = zi.get("name") or "?"
+    total = fm_figures_total(info)
     ap.wait_for(page, FM_SQUARE_SEL, timeout=15)
     actions = 0
     while figures and actions < FM_MAX_ACTIONS:
@@ -365,6 +372,9 @@ def _fashion_magazine(page, path, spy):
              zone_name, len(figures), len(stars) + len(done), len(empty) + len(stars) + len(done), n * n,
              tries, mx, fm_spent_today(), fm_daily_limit(), ap.fmt_duration(left) if left > 0 else "?",
              fm_extend_price_text(zi))
+    ap.note_board("fashion_magazine", zone=zone_name, width=n, have=max(0, total - len(figures)) if total else None, total=total or None,
+                  grid="".join("x" if cell in done else "*" if cell in stars else "o" if cell in empty else "."
+                               for cell in ((r, c) for r in range(n) for c in range(n))))
     if not figures:
         return 5 * 60  # zona baigta – netrukus kita
     return fm_wait(zi, tries, mx, max(0, nxt), left)

@@ -318,6 +318,9 @@ def fashion_machine_task(page):
             fresh = True
         else:
             ap.log.warning("Mados mašina: nauja lenta neprasidėjo.")
+    board = page.evaluate(MM_STATE_JS) if fresh else end
+    ap.note_board("mados_masina", width=5, grid="".join("x" if c["marked"] else "." for c in board["cells"]),
+                  have=sum(board["lines"]), total=len(MM_LINES))
     ap.log.info("Mados mašina: sukimų %d%s, pažymėta %d (juokdarių %d), linijų %d/13, nepažymėtų langelių %d (%s).",
              spins, f" (išleista ${ap.fmt(spent)})" if spent else "", marked, jokers, lines_now, left,
              MM_MODE_TEXT.get(mode, mode))

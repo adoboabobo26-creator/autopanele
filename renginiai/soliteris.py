@@ -747,6 +747,9 @@ def solitaire_task(page, path):
     ap.log.info("Soliteris: paimta %d %s, ištraukta %d%s, dovanų %d | ant stalo liko %d (nesurinktų dovanų %d), kaladėje %d%s",
              taken, ap.lt_plural(taken, "korta", "kortos", "kortų"), draws, f" (išleista {spent} smaragd.)" if spent else "", gifts, left_cards, left_gifts,
              deck.get("left", 0), f" | zona „{st['zoneName']}“ {st['zone']}" if st["zone"] else "")
+    have = re.match(r"\s*(\d+)\s*/\s*(\d+)", st["zone"] or "")
+    ap.note_board("solitaire", zone=st["zoneName"] or "", have=int(have[1]) if have else None, total=int(have[2]) if have else None,
+                  columns=[[[c["rank"], int(bool(c["gift"]))] for c in col] for col in st["cols"]])
     if st["zone"] and ap.state.get("sol_zone") != st["zoneName"]:
         ap.state["sol_zone"] = st["zoneName"]
         ap.save_state()
