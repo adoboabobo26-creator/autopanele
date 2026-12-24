@@ -1,8 +1,9 @@
 """Run with python test_qt.py. No bot, live settings, browser or network."""
 import sys
+import time
 import unittest
 from unittest.mock import patch
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication, QWidget, QLineEdit
 import autopanele_qt as ui
 
@@ -70,6 +71,56 @@ class WindowTest(unittest.TestCase):
                     for i in [1,2,3,4,0]:
                         a.pages[key].select(view=i)
                         self.paint()
+
+    def test_nothing_is_cut_off_in_the_smallest_window(self):
+        a,ap = self.app,self.app.ap
+        today = ap.stats["days"][max(ap.stats["days"])]
+        extra = {k:1234 for keys,_ in ui.M.TODAY.values() for k in keys}
+        with patch.dict(today,extra), patch.object(ap,"schedule",{k:time.time()+3600 for k in ap.TASKS}):
+            a.root.resize(1000,640)
+            a.navigate("dashboard")
+            self.paint()
+            for key,status in a.pages["dashboard"].tiles.items():
+                self.assertGreater(status.width(),60)
+                self.assertNotIn("…",status.shown(),key)
+            self.assertIn("1 234 pergalės",a.pages["dashboard"].tiles["dvikovos"].shown())
+            self.assertNotIn("…",a.sub.shown())
+
+    def test_wide_window_shows_the_full_text(self):
+        a,ap = self.app,self.app.ap
+        with patch.object(ap,"schedule",{k:time.time()+3600 for k in ap.TASKS}):
+            a.root.resize(1250,760)
+            a.navigate("dashboard")
+            self.paint()
+            self.assertRegex(a.pages["dashboard"].tiles["dvikovos"].shown(),r"^(Kitas – |Rytoj )\d\d:\d\d  ·  Šiandien ")
+        a.root.resize(1000,640)
+
+    def test_settings_line_up_in_one_column(self):
+        a = self.app
+        page = a.pages["settings"]
+        with patch.object(ui.M,"active_events",return_value=None):
+            a.navigate("settings")
+            self.paint()
+            edges = {}
+            for key,(kind,holder,w) in page.fields.items():
+                if holder.isVisibleTo(page):
+                    first = next(iter(w.values())) if isinstance(w,dict) else w
+                    edges[key] = first.mapTo(page,QPoint(0,0)).x()
+            a.root.resize(1000,640)
+            self.paint()
+            self.assertLessEqual(page.scroller.widget().width(),page.scroller.viewport().width())   # nothing sticks out
+        self.assertGreater(len(edges),15)
+        self.assertEqual(len(set(edges.values())),1,edges)
+
+    def test_limits_are_grouped_and_typed_freely(self):
+        w = self.app.pages["settings"].fields["mm_daily_dollars"][2]
+        w.setValue(30000)
+        self.assertEqual(w.text().replace("\u00a0"," "),"30 000")
+        for typed in ("45000","45 000","45\u00a0000"):
+            w.setValue(0)
+            w.lineEdit().setText(typed)
+            w.interpretText()
+            self.assertEqual(w.value(),45000,repr(typed))
 
     def test_controls(self):
         a = self.app

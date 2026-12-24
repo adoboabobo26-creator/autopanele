@@ -326,7 +326,8 @@ def sol_open_packs(page, quiet=False):
 def sol_buy_pack(page, st, pk, why):
     """Paspaudžia paketo „Pirkti“ ir patikrina, kad kortų kaladėje padaugėjo."""
     before = (st["deck"] or {}).get("left", 0)
-    ap.log.info("Soliteris: perku %d kortų už %d smaragd. (%s).", pk["cards"], pk["price"], why)
+    ap.log.info("Soliteris: perku %d %s už %d smaragd. (%s).", pk["cards"],
+                ap.lt_plural(pk["cards"], "kortą", "kortas", "kortų"), pk["price"], why)
     ap.click(page, f'[data-ap-pack="{pk["i"]}"]')
     ap.nap(2)
     for _ in range(2):
@@ -528,8 +529,9 @@ def solitaire_task(page, path):
                 continue
             flush()
             if price and prof["draws"] == "smaragdai" and not sol_paid_draw_needed(st):
-                ap.log.info("Soliteris: likusias %d kortas spėsiu ištraukti nemokamai iki naujo žaidimo – nepirksiu.",
-                         deck.get("left", 0))
+                rest = deck.get("left", 0)
+                ap.log.info("Soliteris: %s spėsiu ištraukti nemokamai iki naujo žaidimo – nepirksiu.",
+                            ap.lt_plural(rest, f"likusią {rest} kortą", f"likusias {rest} kortas", f"likusias {rest} kortų"))
             break  # laukiama nemokamo traukimo
         probe = (not deck.get("extra") and not deck.get("left") and on_table and gifts_left and not stuck_ok
                  and not probed)
@@ -611,8 +613,8 @@ def solitaire_task(page, path):
     deck = st["deck"] or {}
     left_cards = sum(len(c) for c in st["cols"])
     left_gifts = sol_unreached(st["cols"])
-    ap.log.info("Soliteris: paimta %d kortų, ištraukta %d%s, dovanų %d | ant stalo liko %d (nesurinktų dovanų %d), kaladėje %d%s",
-             taken, draws, f" (išleista {spent} smaragd.)" if spent else "", gifts, left_cards, left_gifts,
+    ap.log.info("Soliteris: paimta %d %s, ištraukta %d%s, dovanų %d | ant stalo liko %d (nesurinktų dovanų %d), kaladėje %d%s",
+             taken, ap.lt_plural(taken, "korta", "kortos", "kortų"), draws, f" (išleista {spent} smaragd.)" if spent else "", gifts, left_cards, left_gifts,
              deck.get("left", 0), f" | zona „{st['zoneName']}“ {st['zone']}" if st["zone"] else "")
     if st["zone"] and ap.state.get("sol_zone") != st["zoneName"]:
         ap.state["sol_zone"] = st["zoneName"]

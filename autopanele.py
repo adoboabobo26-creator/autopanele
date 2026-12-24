@@ -68,6 +68,7 @@ load_local_env()
 
 import autopanele_apsauga as apsauga
 import autopanele_istorija as istorija
+import autopanele_moduliai as moduliai
 from autopanele_istorija import lt_plural
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
@@ -744,10 +745,10 @@ def command_listener():
                 continue
             if name in ctl.enabled:
                 ctl.enabled.remove(name)
-                log.info("Užduotis „%s“ išjungta.", name)
+                log.info("Užduotis „%s“ išjungta.", task_title(name))
             else:
                 ctl.enabled.append(name)
-                log.info("Užduotis „%s“ įjungta.", name)
+                log.info("Užduotis „%s“ įjungta.", task_title(name))
                 if name == "kortos" and not cards_decks():
                     print("Kurias kalades naudoti? Įrašyk: kortos <numeriai>, pvz. kortos 6 8 "
                           "(galimos tik tos, kurias leidžia tavo lygis).")
@@ -1178,16 +1179,21 @@ def daily_state(name):
     return st
 
 
+def task_title(name):
+    """Užduoties pavadinimas žmonėms: „dienos_uzduotys“ → „Dienos užduotys“ (vidiniai vardai – komandoms ir būsenai)."""
+    return moduliai.MODULES[name][1] if name in moduliai.MODULES else name
+
+
 def is_due(name, quiet=False):
     if name not in DAILY_TASKS:
         return True
     st = daily_state(name)
     say = (lambda *a: None) if quiet else log.info
     if st["done"]:
-        say("%s: šiandien jau atlikta (kitas kartas po %02d:%02d).", name, *DAILY_RESET)
+        say("%s: šiandien jau atlikta (kitas kartas po %02d:%02d).", task_title(name), *DAILY_RESET)
         return False
     if st["tries"] >= DAILY_MAX_TRIES:
-        say("%s: šiandien nepavyko %d kartus, kitas bandymas po %02d:%02d.", name, st["tries"], *DAILY_RESET)
+        say("%s: šiandien nepavyko %d kartus, kitas bandymas po %02d:%02d.", task_title(name), st["tries"], *DAILY_RESET)
         return False
     return True
 
@@ -2183,12 +2189,13 @@ progress = {"t": time.time()}   # kada paskutinį kartą gauta taškų ar išlei
 def note_task_result(name, failed):
     fails = task_fails.get(name, 0) + 1 if failed else 0
     if not failed and task_fails.get(name, 0) >= TASK_FAIL_ALERT:
-        log.info("Užduotis „%s“ vėl veikia.", name)
+        log.info("Užduotis „%s“ vėl veikia.", task_title(name))
         pass  # tik žurnale – Discord'e pranešama tik apie problemas
     task_fails[name] = fails
     if fails == TASK_FAIL_ALERT:
-        log.warning("Užduotis „%s“ nepavyksta jau %d kartus iš eilės – gal pasikeitė žaidimas?", name, fails)
-        notify_problem(MSG_TASK_FAILING, task=name, n=fails)
+        log.warning("Užduotis „%s“ nepavyksta jau %d kartus iš eilės – gal pasikeitė žaidimas?",
+                    task_title(name), fails)
+        notify_problem(MSG_TASK_FAILING, task=task_title(name), n=fails)
 
 
 def mark_progress():
@@ -2817,13 +2824,13 @@ def level_summary():
     lvl, left = header.get("level"), header.get("exp_left")
     if lvl is None or left is None:
         return None
-    text = f"Lygis {lvl}: iki {lvl + 1} trūksta {fmt(left)} taškų"
+    text = f"Lygis {lvl}: iki {lvl + 1} trūksta {fmt(left)} {lt_plural(left, 'taško', 'taškų', 'taškų')}"
     total = stats["total"]
     fights = total.get("arena_wins", 0) + total.get("arena_losses", 0)
     arena_exp = sum(stats["by_source"].get(src, {}).get("earn_exp", 0) for src in ("arena_win", "arena_loss"))
     if fights >= 3 and arena_exp:
         need = math.ceil(left / (arena_exp / fights))
-        text += f" ≈ {need} dvikovų (~{fmt_duration(need * ENERGY_POINT_MIN * 60)} vien iš arenos energijos)"
+        text += f" ≈ {fmt(need)} {lt_plural(need, 'dvikova', 'dvikovos', 'dvikovų')} (~{fmt_duration(need * ENERGY_POINT_MIN * 60)} vien iš arenos energijos)"
     rate = exp_rate_per_hour()
     if rate:
         text += f"; tikru tempu ({fmt_dec(rate)} taško/val.) ~{fmt_duration(left / rate * 3600)}"
@@ -3036,7 +3043,7 @@ def energy_watch(h):
             energy_watch_fired[task] = now
             schedule[task] = now
             log.info("%s energijos jau %d/%d – %s perkeliama į dabar.", ENERGY_NAMES.get(kind, kind),
-                     e["now"], e["max"], task)
+                     e["now"], e["max"], task_title(task))
 
 
 def energy_count_waste(kind, last, e, t):
@@ -6673,7 +6680,7 @@ def log_next():
     upcoming = sorted((schedule.get(n, 0), n) for n in TASKS if n in ctl.enabled)
     if upcoming:
         ts, name = upcoming[0]
-        log.info("Kitas veiksmas: %s – %s (b – visas tvarkaraštis)", name, when(ts))
+        log.info("Kitas veiksmas: %s – %s", task_title(name), when(ts))
 
 
 # ----------------------------------------------------------------------------
@@ -6837,8 +6844,9 @@ def diamond_guard(page, name, before):
         after = None
     if after is None or after >= before:
         return
-    log.warning("DEIMANTŲ SUMAŽĖJO per užduotį „%s“ (%s → %s) – užduotis išjungiama! Įjungti vėl: u.", name, before, after)
-    notify_problem(MSG_TASK_FAILING, task=f"{name} (sumažėjo deimantų {before} → {after}, užduotis išjungta)", n=1)
+    log.warning("DEIMANTŲ SUMAŽĖJO per užduotį „%s“ (%s → %s) – užduotis išjungiama! Įjungti vėl: u.",
+                task_title(name), before, after)
+    notify_problem(MSG_TASK_FAILING, task=f"{task_title(name)} (sumažėjo deimantų {before} → {after}, užduotis išjungta)", n=1)
     if name in ctl.enabled:
         ctl.enabled.remove(name)
         state["enabled"] = list(ctl.enabled)
@@ -6911,10 +6919,10 @@ def run_scheduler(page, creds, once):
                         msg = str(e).splitlines()[0]
                         if any(t in msg for t in TRANSIENT_ERRORS):
                             # puslapis persikrovė užduoties viduryje (pvz. paspausta naršyklės lange) – ne gedimas
-                            log.info("%s: puslapis persikrovė užduoties metu – bandysiu po 2 min.", name)
+                            log.info("%s: puslapis persikrovė užduoties metu – bandysiu po 2 min.", task_title(name))
                             schedule[name] = time.time() + 120
                         else:
-                            log.warning("%s nepavyko: %s", name, msg)
+                            log.warning("%s nepavyko: %s", task_title(name), msg)
                             why = playwright_reason(e)
                             if why:
                                 log.info("    (priežastis: %s)", why)
@@ -6928,7 +6936,7 @@ def run_scheduler(page, creds, once):
                     except Exception:
                         # netikėta klaida užduotyje neturi sustabdyti viso roboto – įrašoma į žurnalą su visomis detalėmis
                         log.exception("%s: netikėta klaida – užduotis praleidžiama, bandysiu po %d min. "
-                                      "(atsiųsk autopanele.log)", name, ERROR_RETRY_MIN)
+                                      "(atsiųsk autopanele.log)", task_title(name), ERROR_RETRY_MIN)
                         schedule[name] = time.time() + ERROR_RETRY_MIN * 60
                         note_task_result(name, True)
                         failed_here = True
@@ -7049,7 +7057,8 @@ def main():
                             threading.Thread(target=stuck_watchdog, daemon=True).start()
                             if not creds:
                                 threading.Thread(target=hang_watchdog, daemon=True).start()
-                            log.info("AutoPanelė v%s paleista. Užduotys: %s", VERSION, ", ".join(ctl.enabled))
+                            log.info("AutoPanelė v%s paleista. Užduotys: %s", VERSION,
+                                     ", ".join(map(task_title, ctl.enabled)))
                             if not webhook_url():
                                 log.info("Discord pranešimai neįjungti – ataskaitos į Discord nesiunčiamos. "
                                          "Įjungti: d <webhook nuoroda>")

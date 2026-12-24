@@ -3,6 +3,8 @@ AutoPanelė moduliai: sąrašas su aprašymais, nustatymų laukai, paruošti rin
 ir jų pritaikymas veikiančiam robotui (be lango – kad būtų galima patikrinti atskirai).
 """
 
+from autopanele_istorija import lt_plural
+
 # ----------------------------------------------------------------------------
 # Moduliai (raktai – kaip autopanele.TASKS)
 # ----------------------------------------------------------------------------
@@ -285,29 +287,39 @@ def apply(ap, cfg):
 
 
 # ----------------------------------------------------------------------------
-# Ką rodyti modulio kortelėje: šiandienos skaičius iš statistikos (raktai – kaip autopanele.stats)
+# Ką rodyti modulio kortelėje: šiandienos skaičius iš statistikos (raktai – kaip autopanele.stats) ir žodis prie jo:
+# 1 pergalė, 2 pergalės, 10 pergalių
 # ----------------------------------------------------------------------------
+_WIN, _PRIZE, _CARD = ("pergalė", "pergalės", "pergalių"), ("prizas", "prizai", "prizų"), ("korta", "kortos", "kortų")
+_TIMES, _BOOST = ("kartą", "kartus", "kartų"), ("priedas", "priedai", "priedų")
 TODAY = {
-    "dvikovos": (["arena_wins"], "pergalių"),
-    "konkursas": (["bp_wins"], "pergalių"),
-    "prizai": (["bp_claims"], "prizų"),
-    "dienos_prizai": (["daily_chests", "wheel_spins", "seven_day", "calendar_days"], "prizų"),
-    "dienos_uzduotys": (["quests"], "užduočių"),
-    "ladygram": (["ladygram"], "įvertinimų"),
-    "butas": (["apartment"], "kartų"),
-    "klubo_sou": (["guild"], "kartų"),
-    "vaikinas": (["kisses"], "bučinių"),
-    "augintiniai": (["pets"], "kartų"),
-    "masina": (["car_bonus"], "priedų"),
-    "mados_taskai": (["fp_spent"], "taškų išleista"),
-    "priedai": (["boost_used"], "priedų"),
-    "sezonas": (["season_claims", "achievements"], "prizų"),
+    "dvikovos": (["arena_wins"], _WIN),
+    "konkursas": (["bp_wins"], _WIN),
+    "prizai": (["bp_claims"], _PRIZE),
+    "dienos_prizai": (["daily_chests", "wheel_spins", "seven_day", "calendar_days"], _PRIZE),
+    "dienos_uzduotys": (["quests"], ("užduotis", "užduotys", "užduočių")),
+    "ladygram": (["ladygram"], ("įvertinimas", "įvertinimai", "įvertinimų")),
+    "butas": (["apartment"], _TIMES),
+    "klubo_sou": (["guild"], _TIMES),
+    "vaikinas": (["kisses"], ("bučinys", "bučiniai", "bučinių")),
+    "augintiniai": (["pets"], _TIMES),
+    "masina": (["car_bonus"], _BOOST),
+    "mados_taskai": (["fp_spent"], ("taškas išleistas", "taškai išleisti", "taškų išleista")),
+    "priedai": (["boost_used"], _BOOST),
+    "sezonas": (["season_claims", "achievements"], _PRIZE),
     "renginys": (["memory_games", "dice_games", "blocks_games", "board_squares", "map_opened", "fm_opened",
-                  "slot_spins"], "žaidimų"),
-    "kortos": (["cards_opened"], "kortų"),
-    "kortu_renginys": (["cards_event_opened"], "kortų"),
-    "mados_masina": (["mm_spins"], "sukimų"),
+                  "slot_spins"], ("žaidimas", "žaidimai", "žaidimų")),
+    "kortos": (["cards_opened"], _CARD),
+    "kortu_renginys": (["cards_event_opened"], _CARD),
+    "mados_masina": (["mm_spins"], ("sukimas", "sukimai", "sukimų")),
 }
+
+
+def today_unit(key, n):
+    """Žodis prie skaičiaus. Nuo 10 000 skaičius trumpinamas („12,3 tūkst.“), o po jo – visada daugiskaitos kilmininkas."""
+    forms = TODAY[key][1]
+    return forms[2] if n >= 10_000 else lt_plural(int(n), *forms)
+
 
 # Statistikos diagramos: (raktas, pavadinimas, vienetai, papildomas paaiškinimas užvedus pelę)
 CHARTS = [

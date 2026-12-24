@@ -363,7 +363,9 @@ class App(G.App):
         self.set_symbol(self.browser_btn,"eye" if ctl.headless else "eye_off")
         self.portrait.set_working(tone=="ok" and "vykdoma" in str(ctl.status) and self.awake())
         if self.page=="dashboard":
-            self.sub.setText(greeting(ap))
+            hello = greeting(ap)
+            facts = hello.split("! ",1)[-1]
+            self.sub.setText(hello,facts,facts.removeprefix("Šiandien jau "))
         self.celebrate_level()
         self.celebrate_records()
         self.look_around()

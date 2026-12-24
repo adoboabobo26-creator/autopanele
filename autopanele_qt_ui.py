@@ -214,9 +214,10 @@ def check(widget, enabled):
 
 
 class Elided(QLabel):
-    """Vienos eilutės tekstas: jei netelpa, baigiamas daugtaškiu, o visas matomas užvedus pelę
-    (quiet – kai apie viską papasakoja bendra kortelė)."""
+    """Vienos eilutės tekstas: jei netelpa, rodomas trumpesnis variantas (jei duotas), paskutinis – su daugtaškiu;
+    visas matomas užvedus pelę (quiet – kai apie viską papasakoja bendra kortelė)."""
     quiet = False
+    shorter = ()
 
     def __init__(self, layout):
         super().__init__()
@@ -228,11 +229,21 @@ class Elided(QLabel):
         p = QPainter(self)
         p.setFont(self.font())
         p.setPen(QColor(P["muted"]))
-        text = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width())
-        p.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, text)
+        p.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, self.shown())
         p.end()
 
-    def setText(self, text):
+    def shown(self):
+        """Ką tikrai matyti dabartiniame plotyje."""
+        fm = self.fontMetrics()
+        for text in (self.text(), *self.shorter):
+            if fm.horizontalAdvance(text) <= self.width():
+                return text
+        return fm.elidedText(text, Qt.ElideRight, self.width())
+
+    def setText(self, text, *shorter):
+        if shorter != self.shorter:
+            self.shorter = shorter
+            self.update()
         super().setText(text)
         self.setToolTip("" if self.quiet else text)
 

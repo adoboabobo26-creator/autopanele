@@ -3,7 +3,7 @@ import math
 import re
 import time
 from datetime import date, timedelta
-from PySide6.QtCore import Qt, QRect, QRectF
+from PySide6.QtCore import QLocale, Qt, QRect, QRectF
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QWidget, QLabel, QGridLayout, QSpinBox, QComboBox,
                               QPlainTextEdit, QTableWidget, QTableWidgetItem, QStackedWidget,
@@ -358,6 +358,7 @@ class Dashboard(QWidget):
             tile.set_running(key==working and self.isVisible() and self.app.awake())
             sign.set_tone(TONES[key] if key in enabled else "faint")
             ts = ap.schedule.get(key) or 0
+            brief_text = ""
             if key not in enabled:
                 text = "Išjungtas"
             elif key==working:
@@ -365,18 +366,21 @@ class Dashboard(QWidget):
             elif ctl.takeover or ctl.paused:
                 text = "Laukia, kol baigsi" if ctl.takeover else "Pristabdyta"
             elif key=="dvikovos" and saving(ap):
-                text = saving(ap)
+                text,brief_text = saving(ap),saving(ap,True)
             elif ts <= now+30:
                 text = "Netrukus"
             else:
                 lt = time.localtime(ts)
                 prefix = "Kitas – " if lt.tm_yday==time.localtime().tm_yday else "Rytoj " if ts-now<172800 else "%m-%d "
                 text = time.strftime(prefix+"%H:%M",lt)
-            keys,unit = M.TODAY[key]
-            n = sum((days[-1][1] or {}).get(k,0) or 0 for k in keys)
+                brief_text = time.strftime("%H:%M",lt) if prefix=="Kitas – " else text
+            brief_text = brief_text or text
+            n = sum((days[-1][1] or {}).get(k,0) or 0 for k in M.TODAY[key][0])
             if n and key in enabled:
-                text += f"  ·  Šiandien {compact(n)} {unit}"
-            status.setText(text)
+                done = f"{compact(n)} {M.today_unit(key,n)}"
+                status.setText(f"{text}  ·  Šiandien {done}",f"{brief_text} · {done}",brief_text)
+            else:
+                status.setText(text,brief_text)
         tasks = sorted(((ts,k) for k,ts in ap.schedule.copy().items() if k==working or ts and k in enabled),
                        key=lambda t:(t[1]!=working,t))
         rows = []
@@ -418,6 +422,8 @@ class Choice(QComboBox):
 
 
 class Settings(QWidget):
+    NAMES = 262        # nustatymų pavadinimų stulpelio plotis
+
     def __init__(self,app):
         super().__init__()
         self.app = app
@@ -470,8 +476,9 @@ class Settings(QWidget):
             holder = QWidget()
             parent.addWidget(holder)
             line = box(holder,True,7)
+            name = label(line,title,"",wrap=True)   # visi valdikliai prasideda viename stulpelyje
+            name.setFixedWidth(self.NAMES)
             if kind in ("decks","stats"):
-                label(line,title)
                 choices = M.FP_STATS if kind=="stats" else [(i,str(i)) for i in range(1,21)]
                 grid = QGridLayout()
                 line.addLayout(grid)
@@ -481,19 +488,21 @@ class Settings(QWidget):
                     columns = 10 if kind=="decks" else 3
                     grid.addWidget(b,i//columns,i%columns)
                     control[n] = b
+                line.addStretch()
             else:
-                label(line,title,"",1).setMinimumWidth(178)
                 if kind=="int":
                     control = Limit()
+                    control.setLocale(QLocale(QLocale.Lithuanian))     # 30 000, ne 30,000
                     control.setRange(0,2147483647)
                     control.setGroupSeparatorShown(True)
                     control.setFixedWidth(126)
                     control.setButtonSymbols(QSpinBox.NoButtons)
                     control.editingFinished.connect(lambda k=key:self.edit(k))
                     line.addWidget(control)
-                    label(line,options,stretch=2,wrap=True)
+                    label(line,options,stretch=1,wrap=True)
                 elif kind=="bool":
                     control = Switch(line,title,lambda on,k=key:self.edit(k))
+                    line.addStretch()
                 else:
                     control = Choice()
                     for value,name in options:

@@ -209,11 +209,11 @@ def stat(ap, key):
 
 def module(ap, key, now_text, icon, tone):
     s, today = H.frozen(ap.stats), ap.game_day()
-    keys, unit = M.TODAY[key]
+    keys, forms = M.TODAY[key]
     def total(d):
         return num(sum(get(d, k) for k in keys))
     yesterday = s["days"].get((date.fromisoformat(today) - timedelta(days=1)).isoformat())
-    rows = [("Būsena", now_text.split("  ·  ")[0]), (f"Šiandien, {unit}", total(s["days"].get(today)))]
+    rows = [("Būsena", now_text.split("  ·  ")[0]), (f"Šiandien, {forms[2]}", total(s["days"].get(today)))]
     if yesterday:
         rows.append(("Vakar", total(yesterday)))
     rows.append(("Iš viso", total(s["total"])))
