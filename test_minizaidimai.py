@@ -191,6 +191,29 @@ class SolitaireGameTest(unittest.TestCase):
         self.assertEqual(game.spent, 0)
         self.assertLessEqual(wait, 20 * 60 + 30)
 
+    def test_a_card_is_paid_for_only_when_it_adds_enough(self):
+        # one card, any 4 or 6 opens the gift: about 8 of 50 cards, so it is worth ~15 emeralds
+        cols = board([5], [13, 13], [13, 13], gifts={(0, 0)})
+        odds = S.sol_odds(cols, [])
+        self.assertAlmostEqual(S.sol_card_worth(cols, 1, odds), odds[4] + odds[6], places=2)
+        self.assertLess(S.sol_card_worth(cols, 40, odds), 0.02)          # with 40 cards left one more hardly matters
+        self.assertIsNone(S.sol_card_worth(board(*[[5, 6, 7, 8, 9, 10] for _ in range(8)], gifts={(0, 0)}), 20, odds))
+        for gift_value, spent in ((100, 2), (5, 0)):
+            game = FakeSolitaire(1, stock=1, game_timer="00:10:00")
+            game.cols, game.deck, game.stock = [[dict(c) for c in col] for col in cols], [], [9]
+            self.play(game, sol_profile={"draws": "smaragdai", "packs": "pranesti", "gift_value": gift_value})
+            self.assertEqual(game.spent, spent, gift_value)
+
+    def test_waiting_free_game_is_not_delayed(self):
+        for gift_value, stock, new_games in ((100, 1, 0), (5, 14, 1)):      # worth finishing for 2 emeralds / not worth 28
+            game = FakeSolitaire(1, stock=stock, game_timer="")
+            game.cols, game.deck = board([5], [13, 13], [13, 13], gifts={(0, 0)}), []
+            game.stock = [9] * (stock - 1) + [4]
+            self.play(game, sol_profile={"draws": "smaragdai", "packs": "pranesti", "gift_value": gift_value})
+            self.assertEqual(game.new_games if new_games else game.zone, 1)
+            if new_games:
+                self.assertEqual(game.spent, 0)
+
     def test_hopeless_board_costs_nothing_and_a_waiting_free_game_starts(self):
         for timer, games in (("", 1), ("00:10:00", 0)):
             game = FakeSolitaire(1, stock=2, game_timer=timer)

@@ -338,6 +338,15 @@ def sol_next(cols, top, k, odds, end=None, one=False):
     return col, best
 
 
+def sol_card_worth(cols, k, odds, end=None, one=False):
+    """Kiek dovanų vidutiniškai prideda viena iš k likusių kortų (jei jos negautume – liktų k−1). None – lenta per didelė."""
+    table = sol_plan(cols, k, odds, end, one) if k else None
+    if table is None:
+        return None
+    value = table[tuple(len(col) for col in cols)][0]
+    return value[k] - value[k - 1]
+
+
 def sol_guess(cols, k, odds, rollouts=200):
     """Per didelei lentai: kiek dovanų vidutiniškai duotų k kortų, žaidžiant paprasčiau (atsitiktiniai bandymai)."""
     start, total = sol_unreached(cols), 0
@@ -627,12 +636,19 @@ def solitaire_task(page, path):
         if on_table and gifts_left and deck.get("left", 0) > 0:
             price = deck.get("price")
             # dovanų pasiekti beveik nebeįmanoma – smaragdai nešvaistomi; jei nemokamas žaidimas jau laukia, jis ir pradedamas
-            hopeless = bool(price) and hope is not None and hope * max(1, prof["gift_value"]) < price
             ng = st["newGame"] or {}
-            if (hopeless and not new_game_tried and ng and not ng.get("paid")
-                    and (ng.get("freeText") or not ap.parse_timer(st["timer"]))):
+            waiting = bool(ng) and not ng.get("paid") and (bool(ng.get("freeText")) or not ap.parse_timer(st["timer"]))
+            # laukiant nemokamam žaidimui, šitas tęsiamas tik jei verta sumokėti už visas likusias kortas (delsti neverta)
+            bill = price * deck["left"] if price and waiting else price
+            hopeless = bool(price) and hope is not None and hope * max(1, prof["gift_value"]) < bill
+            card = None   # kiek dovanų prideda viena mokama korta: visą lentą atverti verta ne visada, kai ją reikia pirkti po vieną
+            if price and not hopeless and not waiting and prof["draws"] == "smaragdai" and sol_paid_draw_needed(st):
+                one = sol_last_gift(st["zone"])
+                card = sol_card_worth(cols, deck["left"], sol_odds(cols, seen), sol_after_deck(cols, seen, prof, one), one)
+            poor = card is not None and card * max(1, prof["gift_value"]) < price
+            if hopeless and waiting and not new_game_tried:
                 stuck_ok = given_up = True
-            paid_ok = not hopeless and (prof["draws"] == "smaragdai" and price and deck.get("emeralds")
+            paid_ok = not hopeless and not poor and (prof["draws"] == "smaragdai" and price and deck.get("emeralds")
                        and price <= ap.SOL_DRAW_MAX_PRICE and sol_paid_draw_needed(st) and sol_can_spend(price))
             if not given_up and (price == 0 or paid_ok):
                 flush()
@@ -658,6 +674,9 @@ def solitaire_task(page, path):
             flush()
             if hopeless and not given_up:
                 ap.log.info("Soliteris: dovanų šioje lentoje pasiekti beveik nebeįmanoma – smaragdų nebeleidžiu.")
+            elif poor:
+                ap.log.info("Soliteris: už kortą mokėti dabar neverta (vidutiniškai ji duotų %s dovanos) – laukiu nemokamos.",
+                            f"{card:.3f}".replace(".", ","))
             elif not given_up and price and prof["draws"] == "smaragdai" and not sol_paid_draw_needed(st):
                 rest = deck.get("left", 0)
                 ap.log.info("Soliteris: %s spėsiu ištraukti nemokamai iki naujo žaidimo – nepirksiu.",

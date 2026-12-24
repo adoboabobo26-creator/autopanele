@@ -5510,7 +5510,7 @@ from renginiai.zemelapis import (  # noqa: E402,F401
 from renginiai.soliteris import (  # noqa: E402,F401
     SOL_STATE_JS, SOL_TARGET_JS, sol_wait_change, sol_zone_switched, sol_wait_dealt, SOL_STALL_ALERT_H,
     sol_watchdog, sol_rank, sol_unreached, sol_best_seq, SOL_PACKS_JS, SOL_NEWGAME_CONFIRM_JS, SOL_PACKS_DEFAULT,
-    sol_track, sol_note_drawn, sol_odds, sol_plan, sol_next, sol_rate_packs, sol_last_gift, sol_spent_today, sol_spend, sol_daily_limit, sol_can_spend, sol_board_key, sol_paid_draw_needed,
+    sol_track, sol_note_drawn, sol_odds, sol_plan, sol_next, sol_card_worth, sol_rate_packs, sol_last_gift, sol_spent_today, sol_spend, sol_daily_limit, sol_can_spend, sol_board_key, sol_paid_draw_needed,
     sol_open_packs, sol_buy_pack, sol_out_of_cards, solitaire_task,
 )
 
