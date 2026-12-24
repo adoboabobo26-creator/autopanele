@@ -14,4 +14,9 @@ Atnaujinimai ateina patys – programoje atsiras mygtukas **Atnaujinti**.
 
 ## Kodas
 
-`.py` failai – programos kodas (`autopanele.py` – robotas, `renginiai/` – po failą kiekvienam renginiui, `autopanele_qt*.py` – langas, `test_*.py` – patikros). Surinkti `.exe`: `py build_exe.py` (reikia Python ir `pip install pyinstaller pystray pillow playwright PySide6-Essentials`).
+`.py` failai – programos kodas (`autopanele.py` – robotas, `renginiai/` – po failą kiekvienam renginiui, `autopanele_qt*.py` – langas, `test_*.py` – patikros).
+
+- Paleisti iš kodo: `py paleisti.py`
+- Visos patikros: `py patikros.py`
+- Išleisti naują versiją: `py isleisti.py`
+- Surinkti tik `.exe`: `py build_exe.py` (reikia Python ir `pip install pyinstaller pystray pillow playwright PySide6-Essentials`).

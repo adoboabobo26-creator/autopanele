@@ -5,7 +5,7 @@ Kaip išleisti naują versiją: kodas\\isleisti.py (padidink VERSION faile autop
 atvers GitHub išleidimo puslapį). Programa kas 6 val. pasitikrina naujausią išleidimą ir pasiūlo atnaujinti.
 
 Atnaujinant: naujas AutoPanele.exe atsisiunčiamas į duomenys\\atnaujinimas, patikrinamas (dydis, SHA-256,
-.exe antraštė), veikiantis .exe pervadinamas į duomenys\\AutoPanele.senas.exe, naujasis padedamas į jo vietą
+.exe antraštė, ar programa pasileidžia: --patikra), veikiantis .exe pervadinamas į duomenys\\AutoPanele.senas.exe, naujasis padedamas į jo vietą
 ir paleidžiamas su --po-atnaujinimo (jis palaukia, kol senoji programa užsidarys, ir senąjį failą ištrina).
 """
 
@@ -21,7 +21,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
-from autopanele_keliai import DATA_DIR, FROZEN
+from autopanele_keliai import CHECK_FLAG, DATA_DIR, FROZEN
 
 # GitHub saugykla, kurioje skelbiami išleidimai: "vartotojas/pavadinimas". Tuščia – atnaujinimai išjungti.
 UPDATE_REPO = "adoboabobo26-creator/autopanele"
@@ -67,6 +67,17 @@ def _allowed_download(url):
     if os.environ.get("AUTOPANELE_UPDATE_API") and host in ("127.0.0.1", "localhost"):
         return True
     return urlparse(url).scheme == "https" and (host == "github.com" or host.endswith(".githubusercontent.com"))
+
+
+def published():
+    """Paskutinio išleidimo žyma, pvz. „v5.5“; tuščia, jei dar nieko neišleista."""
+    try:
+        with _get(api_url()) as r:
+            return json.load(r).get("tag_name") or ""
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return ""
+        raise
 
 
 def check(current_version):
@@ -138,6 +149,32 @@ def download(info, progress=None):
     return dest
 
 
+def _own_env():
+    """Aplinka kitam AutoPanele.exe: savarankiška programa, o ne šios „vaikas“."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEI"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
+def self_test(exe, timeout=180):
+    """
+    Ar programa šiame kompiuteryje tikrai pasileidžia: ji paleidžiama su --patikra (be lango ir roboto, žr. paleisti.py).
+    Jei ne – RuntimeError, ir veikianti programa lieka nepakeista.
+    """
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen([str(exe), CHECK_FLAG], cwd=str(Path(exe).parent), env=_own_env(), creationflags=flags,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        code = proc.wait(timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":   # .exe paleidžia dar vieną procesą – sustabdomi abu
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, creationflags=flags)
+        proc.kill()
+        raise RuntimeError("nauja versija per ilgai nepasileidžia, todėl palikta dabartinė") from None
+    if code:
+        raise RuntimeError("nauja versija šiame kompiuteryje nepasileidžia, todėl palikta dabartinė")
+
+
 def install_and_restart(new_exe, extra_args=()):
     """Pakeičia veikiantį .exe nauju ir paleidžia jį. Po to šią programą reikia uždaryti."""
     exe = Path(sys.executable).resolve()
@@ -151,10 +188,8 @@ def install_and_restart(new_exe, extra_args=()):
     except OSError:
         os.replace(OLD_EXE, exe)      # nepavyko – grąžinamas senasis
         raise
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEI"))}
-    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"   # naujoji programa – savarankiška, ne šios „vaikas“
     flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0   # DETACHED_PROCESS | NEW_PROCESS_GROUP
-    subprocess.Popen([str(exe), AFTER_UPDATE_FLAG, *extra_args], cwd=str(exe.parent), env=env,
+    subprocess.Popen([str(exe), AFTER_UPDATE_FLAG, *extra_args], cwd=str(exe.parent), env=_own_env(),
                      creationflags=flags, close_fds=True)
 
 

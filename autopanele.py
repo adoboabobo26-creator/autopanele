@@ -1,6 +1,6 @@
 """
-AutoPanele by J — žaidimo robotas (versija 5.0).
-Paleidimas: python autopanele.py   (komandos – „?“)
+AutoPanele by J — žaidimo robotas.
+Paleidimas su langu: py paleisti.py. Terminale: py autopanele.py (komandos – „?“).
 
 Paruošimas (vieną kartą):
     pip install playwright
@@ -266,7 +266,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.5"                   # didinti, kai siunčiama nauja versija
+VERSION = "5.6"                   # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros

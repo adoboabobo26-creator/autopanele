@@ -1,6 +1,5 @@
 """AutoPanelės Qt langas. Roboto gija su langu bendrauja per autopanele_gui.ui."""
 import sys
-import os
 import queue
 import getpass
 import threading
@@ -481,6 +480,10 @@ class App(G.App):
             self.request_quit()
         else:
             self.root.hide()
+            if not self.gui.get("told_tray"):      # pirmą kartą paaiškinama, kad robotas neišjungtas
+                self.gui["told_tray"] = True
+                self.save_window()
+                self.tray.notify("Robotas dirba toliau. Langą atidarysi paspaudus piktogramą prie laikrodžio.",G.APP_NAME)
 
     def request_quit(self,now=False):
         if self.test:
@@ -524,7 +527,7 @@ class App(G.App):
         if visible:
             self.upd_title.setText(f"Yra nauja versija v{info['version']}")
             if not self.updating:
-                self.upd_text.setText(info["notes"][:260])
+                self.upd_text.setText(G.notes_text(info["notes"]))
 
     def run(self,hidden=False):
         self.start_tray()
@@ -555,7 +558,25 @@ def preview():
     return app
 
 
-if __name__=="__main__":
+def self_check():
+    """„--patikra“ (žr. paleisti.py): įkeliama viskas, ko robotui ir langui reikia, ir nupiešiamas kiekvienas puslapis."""
+    import subprocess
+    import pystray._win32  # noqa: F401
+    from playwright._impl._driver import compute_driver_executable
+    subprocess.run([*compute_driver_executable(),"--version"],check=True,timeout=90,stdin=subprocess.DEVNULL,
+                   capture_output=True,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    qt = QApplication.instance() or QApplication([sys.argv[0]])
+    qt.setStyle("Fusion")
+    app = App(test=True)
+    app.ap.save_state = app.ap.save_stats = lambda:None
+    for key in app.pages:
+        app.navigate(key)
+        qt.processEvents()
+        if app.root.grab().isNull():
+            raise RuntimeError("langas nenupiešiamas: "+key)
+
+
+def start():
     qt = QApplication([sys.argv[0]])
     qt.setQuitOnLastWindowClosed(False)
     qt.setStyle("Fusion")
@@ -564,4 +585,8 @@ if __name__=="__main__":
         qt.exec()
     else:
         G.main(App)
+
+
+if __name__=="__main__":
+    start()
 

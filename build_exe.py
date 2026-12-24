@@ -70,7 +70,7 @@ def main():
     missing = MissingModules()
     logging.getLogger("PyInstaller").addHandler(missing)
     PyInstaller.__main__.run([
-        str(HERE / "autopanele_qt.py"),
+        str(HERE / "paleisti.py"),
         "--name", "AutoPanele",
         "--onefile",
         "--add-data", f"{HERE / 'logo.png'};.",
@@ -83,8 +83,6 @@ def main():
         "--hidden-import", "autopanele",
         "--exclude-module", "tkinter",
         "--hidden-import", "autopanele_moduliai",
-        "--exclude-module", "autopanele_puslapiai",
-        "--exclude-module", "autopanele_ui",
         "--hidden-import", "autopanele_keliai",
         "--hidden-import", "autopanele_atnaujinimas",
         "--hidden-import", "pystray._win32",
@@ -96,6 +94,12 @@ def main():
     if missing.names:
         sys.exit(f"\nNEPAVYKO: į .exe nepateko {', '.join(missing.names)} – tikriausiai trūko atminties. "
                  "Uždaryk kitas programas ir paleisk dar kartą. Šio AutoPanele.exe nenaudok.")
+    print("Tikrinama, ar surinkta programa pasileidžia...")
+    from autopanele_atnaujinimas import self_test
+    try:
+        self_test(exe)
+    except RuntimeError:
+        sys.exit("\nNEPAVYKO: surinktas AutoPanele.exe nepasileidžia. Šio AutoPanele.exe nenaudok.")
     print(f"\nParuošta: {exe}")
 
 

@@ -1,6 +1,6 @@
-Naujas dizainas: vieno stiliaus piktogramos, ramesnės spalvos, švelnūs judesiai, o pasiekus naują lygį – konfeti.
-Moduliai telpa vienoje eilutėje, tad matosi daugiau iš karto. Aprašymas – užvedus pelę.
-Matosi, ką robotas daro ir kodėl: pvz. „Taupo energiją priedams iki 11:33“ arba „Nėra ryšio“.
-Robotas nebeužstringa, kai žaidimo puslapis neatsako: naršyklė pati paleidžiama iš naujo.
-Pataisyta: klaidingas pranešimas „gal kas nors užstrigo?“, kai robotas tyčia taupo energiją; pakeitus temą žurnalas lieka įskaitomas; „Išeiti“ uždaro programą greičiau.
-Naujas modulis „Kortų renginys“: atverčia „Laimingos kortos“ už smaragdus. Išjungtas, kol pati(-s) neįjungsi; per parą iki 60 smaragdų (keičiama nustatymuose), deimantų neleidžia.
+Svarbi pataisa: kompiuteriui pritrūkus atminties robotas nebesustoja tyliai – naršyklė paleidžiama iš naujo.
+Užstrigęs žaidimo puslapis pastebimas per kelias sekundes (anksčiau – per 4 minutes), o kol laukiama kito darbo, paslėpta naršyklė neapkrauna kompiuterio.
+Nauja Statistika: dienos dvikovų eiga, patirties kalendorius, ženkliukai ir savaitės kortelė, kurią galima nusiųsti draugams.
+Užvedus pelę ant kortelės, modulio ar grafiko parodomas trumpas paaiškinimas.
+Tvarkingesnis langas: nustatymai viename stulpelyje, mažame lange tekstai nebenukerpami, žurnale – suprantami pavadinimai.
+Saugesni atnaujinimai: nauja versija pirma patikrinama, o jei nepasileidžia – lieka dabartinė.

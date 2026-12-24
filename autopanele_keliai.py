@@ -9,13 +9,21 @@ Senesnės versijos duomenis laikė šalia .exe – paleidus jie perkeliami į �
 
 import os
 import sys
+import tempfile
 from pathlib import Path
+
+CHECK_FLAG = "--patikra"   # programa tik pasitikrina, ar pasileidžia (žr. paleisti.py)
 
 FROZEN = getattr(sys, "frozen", False)
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 if not FROZEN and ROOT.name.lower() == "kodas":   # paleista iš kodo aplanko – duomenys tie patys, kaip .exe
     ROOT = ROOT.parent
 DATA_DIR = ROOT / "duomenys"
+# Patikroms – kitas aplankas, kad žaidėjos duomenys nebūtų nei skaitomi, nei keičiami
+OTHER_DATA = (tempfile.mkdtemp(prefix="autopanele-patikra-") if CHECK_FLAG in sys.argv
+              else os.environ.get("AUTOPANELE_DUOMENYS"))
+if OTHER_DATA:
+    DATA_DIR = Path(OTHER_DATA)
 
 # Failai ir aplankai, kuriuos senesnės versijos laikė šalia .exe / .py
 DATA_NAMES = [
@@ -31,6 +39,8 @@ def prepare():
     try:
         DATA_DIR.mkdir(exist_ok=True)
     except OSError:
+        return
+    if OTHER_DATA:
         return
     for name in DATA_NAMES:
         old, new = ROOT / name, DATA_DIR / name
