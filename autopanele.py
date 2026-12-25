@@ -266,7 +266,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.7"                   # didinti, kai siunčiama nauja versija
+VERSION = "5.7.1"                  # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros
@@ -5509,7 +5509,7 @@ from renginiai.zemelapis import (  # noqa: E402,F401
 
 from renginiai.soliteris import (  # noqa: E402,F401
     SOL_STATE_JS, SOL_TARGET_JS, sol_wait_change, sol_zone_switched, sol_wait_dealt, SOL_STALL_ALERT_H,
-    sol_watchdog, sol_rank, sol_unreached, sol_best_seq, SOL_PACKS_JS, SOL_NEWGAME_CONFIRM_JS, SOL_PACKS_DEFAULT,
+    sol_watchdog, sol_draw, sol_rank, sol_unreached, sol_best_seq, SOL_PACKS_JS, SOL_NEWGAME_CONFIRM_JS, SOL_DRAW_CONFIRM_JS, SOL_PACKS_DEFAULT,
     sol_track, sol_note_drawn, sol_odds, sol_plan, sol_next, sol_card_worth, sol_rate_packs, sol_last_gift, sol_spent_today, sol_spend, sol_daily_limit, sol_can_spend, sol_board_key, sol_paid_draw_needed,
     sol_open_packs, sol_buy_pack, sol_out_of_cards, solitaire_task,
 )
@@ -5562,7 +5562,15 @@ def grid_event_task(page, already_open=False):
         new_kind, new_cls = "closed", []
         for _ in range(16):  # laukiama galutinės būsenos (ne animacijos „opened-now“)
             nap(0.5)
-            new_cls = page.evaluate(GRID_READ_JS, SEL_GRID_SQUARE)["squares"][i]
+            now = page.evaluate(GRID_READ_JS, SEL_GRID_SQUARE)
+            if not now or len(now["squares"]) != len(grid["squares"]):
+                # rastas paskutinis zonos daiktas – žaidimas lentą iškart paslepia
+                count("grid_emeralds", price, quiet=True)
+                count("grid_opened", note=f"{i // grid['cols'] + 1} eil., {i % grid['cols'] + 1} stulp.: DAIKTAS")
+                count("grid_found", note="paskutinis zonoje")
+                log.info("Teleportacija: zona baigta – rasti visi jos daiktai.")
+                return
+            new_cls = now["squares"][i]
             new_kind = square_kind(new_cls)
             if new_kind not in ("closed", "hint"):
                 break

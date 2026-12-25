@@ -120,6 +120,32 @@ def sol_wait_dealt(page, timeout=15):
     return None
 
 
+def sol_draw(page, left, path):
+    """
+    Ištraukia kortą iš kaladės (joje dabar left kortų). Jei žaidimas paklausia, ar tikrai traukti nepaėmus galimos kortos –
+    vieną kartą patvirtina. Nepavykus bando dar kartą. Grąžina naują būseną arba None.
+    """
+    for again in (False, True):
+        if again:
+            sol_wait_dealt(page)  # po perkrovimo lenta jau tikrai ramioje būsenoje
+        ap.click(page, ".solitaire-draw-card-regular")
+        answered = False
+
+        def drawn(st):
+            nonlocal answered
+            if (st["deck"] or {}).get("left", 0) < left:
+                return True
+            if not answered and page.evaluate(SOL_DRAW_CONFIRM_JS):
+                answered = True
+                ap.click(page, "[data-ap-confirm]")
+            return False
+
+        after = sol_wait_change(page, drawn, path)
+        if after is not None:
+            return after
+    return None
+
+
 SOL_STALL_ALERT_H = 2            # soliteris: pranešti, jei tiek valandų nėra jokios pažangos, nors yra ką daryti
 
 
@@ -227,6 +253,10 @@ SOL_NEWGAME_CONFIRM_JS = """() => {
     }
     return false;
 }"""
+# „Ant stalo turi kortą, kurią gali paimti. Ar tikrai nori ištraukti naują kortą, jos nepaėmusi?“ – žaidimas klausia, kai
+# planas kortos sąmoningai neima. Kiti klausimai (pvz. „Atversk kortą už … safyrų“) neatpažįstami ir nespaudžiami.
+SOL_DRAW_CONFIRM_JS = SOL_NEWGAME_CONFIRM_JS.replace(r"naują\s+žaidimą", r"ištraukti\s+naują\s+kortą").replace(
+    "nori pradėti naują žaidimą, nebaigusi šio", "nori ištraukti naują kortą, jos nepaėmusi")
 SOL_PACKS_DEFAULT = [{"cards": 5, "price": 15}, {"cards": 10, "price": 25}]  # pagal žaidimą (įvertinimui pranešime)
 
 
@@ -556,6 +586,7 @@ def solitaire_task(page, path):
     new_game_tried = False
     probed = False  # papildomų kortų pasirinkimas jau bandytas atidaryti be „Pirkti“ mygtuko
     fresh = False     # ką tik ištraukta korta dar neįsiminta
+    take_first = False  # traukti neleidžiama, kol ant stalo yra galima korta – imama, net jei planas ją laikytų
     given_up = False  # dovanų pasiekti nebeįmanoma, o nemokamas naujas žaidimas jau laukia
     stuck_ok = False  # kaladė tuščia, o papildomų kortų pirkti neverta / nepavyksta – galima naujas žaidimas
     st0 = page.evaluate(SOL_STATE_JS)
@@ -589,6 +620,8 @@ def solitaire_task(page, path):
             one = sol_last_gift(st["zone"])
             c, hope = sol_next(cols, top if can_play else SOL_NO_CARD, deck.get("left", 0), sol_odds(cols, seen),
                                sol_after_deck(cols, seen, prof, one), one)
+        if c is None and take_first and can_play:
+            c = next(iter(sol_best_seq(cols, top)), None)
         if c is not None:
             card = cols[c][-1]
             page.evaluate(SOL_TARGET_JS, [c, len(cols[c]) - 1])
@@ -652,15 +685,17 @@ def solitaire_task(page, path):
                        and price <= ap.SOL_DRAW_MAX_PRICE and sol_paid_draw_needed(st) and sol_can_spend(price))
             if not given_up and (price == 0 or paid_ok):
                 flush()
-                ap.click(page, ".solitaire-draw-card-regular")
-                after = sol_wait_change(page, lambda a: (a["deck"] or {}).get("left", 0) < deck["left"], path)
-                if after is None:  # dar vienas bandymas – po perkrovimo lenta jau tikrai ramioje būsenoje
-                    sol_wait_dealt(page)
-                    ap.click(page, ".solitaire-draw-card-regular")
-                    after = sol_wait_change(page, lambda a: (a["deck"] or {}).get("left", 0) < deck["left"], path)
+                after = sol_draw(page, deck["left"], path)
+                if after is None and not take_first and can_play and sol_best_seq(cols, top):
+                    take_first = True
+                    ap.want_html()
+                    ap.log.info("Soliteris: ištraukti nepavyko, kol ant stalo yra galima korta – pirma imama ji.")
+                    continue
                 if after is None:
                     ap.state.pop("sol_seen", None)
                     ap.log.warning("Soliteris: kortos iš kaladės ištraukti nepavyko – stabdoma.")
+                    ap.want_html()
+                    sol_watchdog(st)   # jei taip kartojasi kelias valandas – pranešama
                     return 3600
                 draws += 1
                 fresh = True

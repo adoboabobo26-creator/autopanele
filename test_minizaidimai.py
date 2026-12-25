@@ -1,8 +1,10 @@
 """Run with python test_minizaidimai.py. How well the event minigames are played – pure logic, no game."""
 import random
+import tempfile
 import time
 import unittest
 from unittest.mock import MagicMock, patch
+from playwright.sync_api import sync_playwright
 import autopanele as A
 import autopanele_moduliai as MOD
 from renginiai import automatas as SL, mados_masina as MM, mados_zurnalas as FM, soliteris as S
@@ -115,7 +117,8 @@ class FakeSolitaire:
         self.stock, self.deck = self.deck[:stock], self.deck[stock:]
         self.top, self.zone, self.timer, self.free = None, zone, game_timer, free
         self.spent, self.target, self.packs, self.new_games, self.clicks = 0, None, False, 0, 0
-        self.keyboard = MagicMock()
+        self.asking, self.asked, self.answers = False, 0, True   # „Ar tikrai nori ištraukti naują kortą, jos nepaėmusi?“
+        self.keyboard = self.goto = MagicMock()
 
     def evaluate(self, js, arg=None):
         if js == S.SOL_STATE_JS:
@@ -125,6 +128,8 @@ class FakeSolitaire:
                              "extra": not self.stock and bool(self.deck)},
                     "newGame": {"text": "Naujas žaidimas", "paid": bool(self.timer), "freeText": not self.timer},
                     "timer": self.timer, "zone": f"{self.zone}/7", "zoneName": "Zona"}
+        if js == S.SOL_DRAW_CONFIRM_JS:
+            return self.asking and self.answers
         if js == S.SOL_TARGET_JS:
             self.target = arg[0]
         if js == S.SOL_PACKS_JS:
@@ -137,7 +142,11 @@ class FakeSolitaire:
             card = self.cols[self.target].pop()
             assert abs(card["rank"] - self.top) in (1, 12), "not a legal move"
             self.top, self.zone = card["rank"], self.zone + card["gift"]
-        elif sel == ".solitaire-draw-card-regular":
+        elif sel == ".solitaire-draw-card-regular" and any(c and abs(c[-1]["rank"] - (self.top or -9)) in (1, 12) for c in self.cols):
+            self.asking, self.asked = True, self.asked + 1       # the game asks first while a card can still be taken
+        elif sel == ".solitaire-draw-card-regular" or sel == "[data-ap-confirm]":
+            assert self.asking or sel != "[data-ap-confirm]", "nothing to confirm"
+            self.asking = False
             self.spent += 0 if self.free else 2
             self.free = max(0, self.free - 1)
             self.top = self.stock.pop()
@@ -150,6 +159,42 @@ class FakeSolitaire:
             self.__init__(self.clicks, self.zone)
             self.new_games = 1
         return True
+
+
+POPUP = """<div id="popup" class="react-popup"><div id="standard-popup" class="popup"><div class="popup-wrapper">
+  <div class="popup-content-wrapper"><div id="popupMessage" class="popup-content">%s</div></div>
+  <div id="confirm-buttons-container" class="popup-btn-wraper"><button id="yes">Ok</button><button>Atšaukti</button></div>
+  <div id="inform-buttons-container" style="display:none"><button id="info">Ok</button></div></div></div></div>"""
+
+
+class SolitaireQuestionTest(unittest.TestCase):
+    """The game's own window (its markup and Lithuanian texts, 2026-12-25) in a real browser."""
+    def test_only_the_draw_question_is_confirmed(self):
+        draw = "Ant stalo turi kortą, kurią gali paimti. Ar tikrai nori ištraukti naują kortą, jos nepaėmusi?"
+        new = "Ar tikrai nori pradėti naują žaidimą, nebaigusi šio?"
+        diamonds = 'Atversk kortą už 2 ir 1! <span class="icon icon-currency-credits"></span>'
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as pw:
+            browser, page = A.launch_browser(pw, tmp + "/profile", True)
+            for text, js, expected in ((draw, S.SOL_DRAW_CONFIRM_JS, "yes"), (new, S.SOL_DRAW_CONFIRM_JS, None),
+                                       (diamonds, S.SOL_DRAW_CONFIRM_JS, None), (new, S.SOL_NEWGAME_CONFIRM_JS, "yes"),
+                                       (draw, S.SOL_NEWGAME_CONFIRM_JS, None),
+                                       (draw + '<i class="price-tag">1</i>', S.SOL_DRAW_CONFIRM_JS, None)):
+                page.set_content(POPUP % text)
+                self.assertEqual(page.evaluate(js), bool(expected), text)
+                self.assertEqual(page.evaluate("() => (document.querySelector('[data-ap-confirm]') || {}).id || null"), expected)
+            browser.close()
+
+
+class LastTileTest(unittest.TestCase):
+    def test_board_disappearing_after_the_last_item_is_not_a_crash(self):
+        boards = [{"cols": 2, "squares": [["found"], [], [], []]}, None]      # opened the last item – the game hides the board
+        page = MagicMock()
+        page.evaluate.side_effect = lambda js, *a: 3 if js == A.TRIES_JS else boards.pop(0) if js == A.GRID_READ_JS else None
+        page.query_selector.return_value.get_attribute.return_value = "icon-currency-emeralds"
+        with patch.multiple(A, state={}, wait_for=lambda *a, **k: True, number=lambda *a: 1, reserve_allows=lambda *a: True, nap=MagicMock(),
+                            press=MagicMock(), random_delay=MagicMock(), save_state=MagicMock(), count=MagicMock()):
+            A.grid_event_task(page, already_open=True)
+            self.assertEqual([c.args[0] for c in A.count.call_args_list], ["grid_emeralds", "grid_opened", "grid_found"])
 
 
 class SolitaireGameTest(unittest.TestCase):
@@ -203,6 +248,27 @@ class SolitaireGameTest(unittest.TestCase):
             game.cols, game.deck, game.stock = [[dict(c) for c in col] for col in cols], [], [9]
             self.play(game, sol_profile={"draws": "smaragdai", "packs": "pranesti", "gift_value": gift_value})
             self.assertEqual(game.spent, spent, gift_value)
+
+    def last_night(self, **kw):
+        """25 Dec, 00:14: a 4 could go on the 5, the plan was to keep it – and every draw was answered with a question."""
+        game = FakeSolitaire(1, stock=8, game_timer="02:20:00", free=1)
+        game.cols = board([2, 8, 9, 6, 12, 3, 13], [5, 12, 11, 13, 10], [11, 7, 3, 4], gifts={(0, 0), (1, 0)})
+        game.top, game.stock, game.deck = 5, [9, 9, 10, 11, 1, 8, 7, 9], []
+        for k, v in kw.items():
+            setattr(game, k, v)
+        return game
+
+    def test_draw_question_is_answered(self):
+        game = self.last_night()
+        self.play(game, sol_profile={"draws": "nemokami", "packs": "pranesti", "gift_value": 100})
+        self.assertEqual((game.asked, len(game.stock), game.asking), (1, 7, False))
+
+    def test_unanswerable_question_does_not_block_the_game(self):
+        game = self.last_night(answers=False)      # the question looks different one day: take the card instead of standing still
+        with patch.object(S, "sol_wait_dealt", return_value=None):
+            self.play(game, sol_profile={"draws": "nemokami", "packs": "pranesti", "gift_value": 100})
+        self.assertEqual(len(game.stock), 7)
+        self.assertEqual(sum(map(len, game.cols)) < 16, True)
 
     def test_waiting_free_game_is_not_delayed(self):
         for gift_value, stock, new_games in ((100, 1, 0), (5, 14, 1)):      # worth finishing for 2 emeralds / not worth 28
