@@ -46,11 +46,11 @@ class AlertTest(unittest.TestCase):
         alert = MagicMock()
         kw = {"hours": 2, "minutes": 60, "task": "arena", "n": 3, "err": "x"}
         with patch.object(A.ctl, "alert", alert), patch.object(A, "webhook_url", return_value=""):
-            for pool in (A.MSG_STUCK, A.MSG_OFFLINE, A.MSG_WRONG_PASSWORD, A.MSG_LOGIN_3X, A.MSG_SESSION_LOOP,
+            for pool in (A.MSG_STUCK, A.MSG_OFFLINE, A.MSG_WRONG_PASSWORD, A.MSG_SESSION_LOOP,
                          A.MSG_NO_CREDS, A.MSG_MANUAL_LOGIN, A.MSG_CRASH, A.MSG_TASK_FAILING):
                 A.notify_problem(pool, **kw)
         texts = [c.args[0] for c in alert.call_args_list]
-        self.assertEqual(len(texts), 9)
+        self.assertEqual(len(texts), 8)
         self.assertFalse([t for t in texts if "žiūrėk žurnalą" in t and "užstrigo" not in t])
 
 

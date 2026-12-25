@@ -189,6 +189,22 @@ class WindowTest(unittest.TestCase):
         self.assertIn("Veikia",a.pill.text())
         self.assertEqual(a.pill.styleSheet(),"color:"+ui.P["ok"])
 
+    def test_take_over_without_connection_does_not_promise_the_game(self):
+        # 2026-12-25: be ryšio langas rodė „Robotas baigia veiksmą“ ir atrodė pakibęs
+        a = self.app
+        ap = a.ap
+        with patch.object(ap.ctl,"takeover",None), patch.dict(ap.offline,since=1.0), patch.object(a,"toast") as toast:
+            a.toggle_takeover()
+            self.assertEqual(ap.ctl.takeover,"request")
+            self.assertIn("Nėra ryšio",toast.call_args.args[0])
+            self.assertIn("Nėra ryšio",a.pill.text())
+            self.assertIn("Nėra ryšio",a.banner.text())
+        with patch.object(ap.ctl,"takeover","request"):
+            a.refresh_status()
+            self.assertIn("Perimama",a.pill.text())
+            self.assertIn("baigia veiksmą",a.banner.text())
+        a.refresh_status()
+
     def test_numbers_and_feed(self):
         from autopanele_qt_pages import pretty, brief
         for raw,shown in (("1,914","1 914"),("10.22m","10,22 mln."),("838","838"),(40,"40"),("1.5B","1,5 mlrd."),

@@ -290,7 +290,7 @@ class App(G.App):
             return "Sustojo","warn","Robotas sustojo – uždaryk programą ir paleisk iš naujo"
         if ctl.takeover=="active":
             return "Valdai tu","sky","Tu valdai žaidimą, robotas laukia"
-        if ctl.takeover=="request":
+        if ctl.takeover=="request" and not ap.offline["since"]:
             return "Perimama…","sky","Robotas baigia veiksmą"
         if ctl.closing or ctl.quit:
             return "Baigiama","gold","Robotas baigia darbą"
@@ -368,7 +368,9 @@ class App(G.App):
         self.celebrate_records()
         self.look_around()
         self.banner.setVisible(bool(ctl.takeover))
-        self.banner.setText("Tu valdai žaidimą. Baigusi spausk „Grąžinti robotui“." if active else "Robotas baigia veiksmą ir atidarys žaidimą…")
+        self.banner.setText("Tu valdai žaidimą. Baigusi spausk „Grąžinti robotui“." if active else
+                            "Nėra ryšio – žaidimas atsidarys, kai tik ryšys grįš" if ap.offline["since"] else
+                            "Robotas baigia veiksmą ir atidarys žaidimą…")
         self.theme_btn.setText("  Šviesi tema" if self.gui["theme"]=="dark" else "  Tamsi tema")
         self.browser_btn.setText("  Rodyti naršyklę" if ctl.headless else "  Slėpti naršyklę")
         text = self.status_text(ap) if not self.bot_done else "Robotas sustojo. Uždaryk langą, kad išeitum."

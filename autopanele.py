@@ -266,7 +266,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.7.1"                  # didinti, kai siunčiama nauja versija
+VERSION = "5.7.2"                  # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros
@@ -355,6 +355,9 @@ LOST_RETRY_SEC = 120             # dingus naršyklei (pvz. pritrūkus atminties)
 RELAUNCH_WAIT_SEC = 60           # naršyklės nepavyko paleisti arba ji vėl dingo – tiek laukiama prieš bandant vėl
 STUCK_ALERT_HOURS = 2            # pranešti (Windows ir Discord), kai tiek valandų nėra nei taškų, nei išleistos energijos
 OFFLINE_ALERT_MIN = 60           # pranešti, kai prie žaidimo nepavyksta prisijungti jau tiek minučių
+RECONNECT_SEC = (10, 20, 30, 60, 120, 300)     # dingus ryšiui: po kiek laiko bandoma vėl (toliau – kas 5 min.)
+REFUSED_SEC = (60, 300, 600, 1200, 1800)       # svetainė atsako, bet neįleidžia: bandoma rečiau
+BROWSER_RESTART_SEC = 300        # naršyklė, kuri nieko neatidaro, iš naujo paleidžiama ne dažniau nei kas tiek
 
 STALL_LIMIT = 5                  # kiek paspaudimų iš eilės be pokyčio, kol perkraunama / nutraukiama
 MAX_CLICKS = 300                 # saugiklis – daugiausiai paspaudimų viename cikle
@@ -1827,10 +1830,6 @@ MSG_WRONG_PASSWORD = [
     "😱😱😱 O NE!!! Svetainė sako, kad prisijungimas netinka ({err})!!! 🔐❌ Robotas sustojo ir dabar "
     "sėdi kampe susigūžęs!!! 🥺 Pataisyk duomenis ir paleisk jį iš naujo!!! 🔁💖",
 ]
-MSG_LOGIN_3X = [
-    "🆘🆘🆘 Nepavyko prisijungti net **3 kartus iš eilės**!!! 😵‍💫 Robotas padėjo galvą ant klaviatūros "
-    "ir sustojo!!! 💻💤 Patikrink internetą ir paleisk jį vėl!!! 📡🙏✨",
-]
 MSG_SESSION_LOOP = [
     "⚠️🌀⚠️ Sesija baigiasi ir baigiasi ir BAIGIASI!!! 😱😱 Robotas nepasiduoda – laukia ir bandys vėl!!! "
     "💪🤖 Bet gal verta žvilgtelėti?!? 👀👀👀",
@@ -2001,8 +2000,6 @@ def alert_text(pool, kw):
         return f"Robotas jau {kw['minutes']} min. nepasiekia žaidimo. Bando toliau pats."
     if pool is MSG_WRONG_PASSWORD:
         return "Netinka el. paštas arba slaptažodis – robotas sustojo."
-    if pool is MSG_LOGIN_3X:
-        return "Nepavyko prisijungti 3 kartus iš eilės – robotas sustojo. Patikrink internetą."
     if pool is MSG_SESSION_LOOP:
         return "Žaidimas vis atjungia robotą. Gal žaidi kitame lange ar telefone?"
     if pool in (MSG_NO_CREDS, MSG_MANUAL_LOGIN):
@@ -6571,14 +6568,15 @@ def site_reachable(timeout=15):
         return False
 
 
-offline = {"since": 0.0, "alerted": False}   # nuo kada nepavyksta prisijungti (išlieka ir naršyklę paleidus iš naujo)
+# nuo kada nepavyksta prisijungti ir kada dėl to paleista nauja naršyklė (išlieka ir ją paleidus iš naujo)
+offline = {"since": 0.0, "alerted": False, "restarted": 0.0}
 
 
 def session_ok():
     """Prisijungta: gedimo laikas nunulinamas, o jei gedimo metu paspausta „n“ – dabar patikrinama viskas."""
     if offline["alerted"]:
         log.info("Žaidimas vėl pasiekiamas.")
-    offline.update(since=0.0, alerted=False)
+    offline.update(since=0.0, alerted=False, restarted=0.0)
     if ctl.run_all_later:
         ctl.run_all_later = False
         ctl.run_all = True
@@ -6594,8 +6592,11 @@ def session_failed():
 
 
 def ensure_session(page, creds, headless, first=False, force=False):
-    """Prieš kiekvieną užduočių grupę patikrina, ar prisijungta; jei ne – prisijungia."""
-    attempt = quick = 0
+    """
+    Prieš kiekvieną užduočių grupę patikrina, ar prisijungta; jei ne – prisijungia. Bando, kol pavyksta: trumpam
+    dingus ryšiui – jau po kelių sekundžių, o sustoja tik netikus slaptažodžiui.
+    """
+    lost = refused = quick = 0
     while True:
         try:
             if not force and is_logged_in(page):
@@ -6612,6 +6613,8 @@ def ensure_session(page, creds, headless, first=False, force=False):
                          "ir paleisk iš naujo.")
             log.warning("Prisijungti nepavyko: %s", e)
             session_failed()
+            refused += 1
+            wait = REFUSED_SEC[min(refused, len(REFUSED_SEC)) - 1]
         except PlaywrightError as e:
             if browser_gone(page, e):
                 raise closed_page_error(page)
@@ -6622,18 +6625,17 @@ def ensure_session(page, creds, headless, first=False, force=False):
                 continue
             log.warning("Svetainė nepasiekiama: %s", str(e).splitlines()[0])
             session_failed()
+            lost += 1
+            wait = RECONNECT_SEC[min(lost, len(RECONNECT_SEC)) - 1]
             # Jei svetainė atsako, o naršyklė vis tiek ne, užstrigo pati naršyklė (pvz. pakibęs skirtukas) –
             # tame pačiame lange bandyti galima be galo, todėl ji paleidžiama iš naujo.
-            if not first and attempt >= 1 and site_reachable():
+            if lost >= 3 and time.time() - offline["restarted"] >= BROWSER_RESTART_SEC and site_reachable():
+                offline["restarted"] = time.time()
                 log.warning("Svetainė veikia, bet naršyklė nieko neatidaro – naršyklė paleidžiama iš naujo.")
                 raise RelaunchRequested
-        attempt += 1
-        if first and attempt >= 3:
-            notify_problem(MSG_LOGIN_3X, wait=True)
-            sys.exit("Nepavyko prisijungti 3 kartus iš eilės. Patikrink internetą ir bandyk dar kartą.")
-        wait_min = min(5 * attempt, 30)
-        log.info("Bandoma dar kartą po %d min. (n – bandyti dabar)", wait_min)
-        for _ in range(wait_min * 60):
+        log.info("Bandoma dar kartą po %s%s", f"{wait} sek." if wait < 60 else f"{wait // 60} min.",
+                 "" if first else " (n – bandyti dabar)")   # pirmą kartą jungiantis komandų dar niekas neskaito
+        for _ in range(wait):
             if ctl.run_all:  # komanda „n“ – vienas bandymas iš karto; nepavykus vėl laukiama įprastai
                 ctl.run_all = False
                 ctl.run_all_later = True

@@ -320,7 +320,8 @@ class App:
             self.toast("Atšaukta – robotas dirba toliau")
         else:
             ctl.takeover = "request"
-            self.toast("Robotas baigia veiksmą ir atidarys žaidimą naršyklėje…")
+            self.toast("Nėra ryšio – žaidimas atsidarys, kai tik ryšys grįš" if ap.offline["since"] else
+                       "Robotas baigia veiksmą ir atidarys žaidimą naršyklėje…")
         self.refresh_status(reschedule=False)
 
     def toggle_browser(self):

@@ -18,6 +18,7 @@ class StuckBrowserTest(unittest.TestCase):
         # Svetainė atsako, bet naršyklė vis tiek nieko neatidaro – ji turi būti paleista iš naujo.
         with patch.object(A, "is_logged_in", side_effect=TIMEOUT), \
              patch.object(A, "site_reachable", return_value=True), \
+             patch.object(A, "offline", {"since": 0.0, "alerted": False, "restarted": 0.0}), \
              patch.object(A, "nap"):
             with self.assertRaises(A.RelaunchRequested):
                 A.ensure_session(stuck_page(), creds={"el_pastas": "x", "slaptazodis": "y"}, headless=True)
@@ -56,31 +57,85 @@ class StuckBrowserTest(unittest.TestCase):
             A.ensure_session(stuck_page(), creds={"el_pastas": "x", "slaptazodis": "y"}, headless=True)
         reachable.assert_not_called()
 
-    def outage(self, minutes_per_try, tries, reachable=False):
-        """Žaidimas nepasiekiamas; grąžina, kiek kartų laukta tarp bandymų ir kokie pranešimai parodyti."""
-        clock, naps, calls = [1_800_000_000.0], [], []
+    def outage(self, minutes_per_try, tries, reachable=False, first=False, refused=False, restarted=0.0):
+        """Žaidimas nepasiekiamas (refused – pasiekiamas, bet neįleidžia); grąžina, kiek sekundžių laukta po
+        kiekvieno bandymo ir kokie pranešimai parodyti."""
+        clock, gaps = [1_800_000_000.0], []
 
         def fail(page):
-            calls.append(1)
             clock[0] += minutes_per_try * 60
-            if len(calls) > tries:
+            if len(gaps) >= tries:
                 raise A.QuitRequested
+            gaps.append(0)
+            if refused:
+                return False
             raise TIMEOUT
 
+        def nap(seconds):
+            gaps[-1] += seconds
+            clock[0] += seconds
+
         with patch.object(A, "is_logged_in", side_effect=fail), patch.object(A, "site_reachable", return_value=reachable), \
-             patch.object(A, "nap", side_effect=naps.append), patch.object(A.time, "time", side_effect=lambda: clock[0]), \
-             patch.object(A, "offline", {"since": 0.0, "alerted": False}), patch.object(A, "notify_problem") as alert:
+             patch.object(A, "login", side_effect=A.LoginFailed("žaidimo puslapis neatsidarė")), \
+             patch.object(A, "nap", side_effect=nap), patch.object(A.time, "time", side_effect=lambda: clock[0]), \
+             patch.object(A, "offline", {"since": 0.0, "alerted": False, "restarted": restarted and clock[0] - restarted}), \
+             patch.object(A, "notify_problem") as alert:
             with self.assertRaises(A.QuitRequested):
-                A.ensure_session(stuck_page(), creds=None, headless=True)
-        return naps, alert
+                A.ensure_session(stuck_page(), creds=None, headless=True, first=first)
+        return gaps, alert
+
+    def test_short_dropout_is_over_in_seconds(self):
+        # 2026-12-25: ryšys dingo pusei minutės, o robotas dar 5 min. nieko nedarė.
+        gaps, _ = self.outage(0, 3)
+        self.assertLessEqual(gaps[0], 15)
+        self.assertLessEqual(sum(gaps), 90)
+
+    def test_long_outage_is_neither_hammered_nor_forgotten(self):
+        gaps, _ = self.outage(0, 12)
+        self.assertEqual(gaps, sorted(gaps))
+        self.assertEqual(gaps[-1], 5 * 60)
+
+    def test_program_started_without_internet_keeps_trying(self):
+        gaps, alert = self.outage(0, 6, first=True)      # anksčiau po 3 bandymų programa išsijungdavo
+        self.assertEqual(len(gaps), 6)
+        alert.assert_not_called()
+
+    def test_refused_login_at_startup_keeps_trying_but_slowly(self):
+        gaps, _ = self.outage(0, 6, first=True, refused=True)
+        self.assertGreaterEqual(gaps[0], 60)
+        self.assertGreaterEqual(gaps[2], 5 * 60)
+        self.assertEqual(gaps[-1], 30 * 60)
+
+    def test_stuck_browser_is_restarted_at_startup_too(self):
+        with self.assertRaises(A.RelaunchRequested):
+            self.outage(0, 6, reachable=True, first=True)
+
+    def test_browser_is_not_restarted_again_and_again(self):
+        # Atsako žaidimas, bet ne prisijungimo puslapis – nauja naršyklė nepadės, todėl ne dažniau nei kas 5 min.
+        gaps, _ = self.outage(0, 4, reachable=True, restarted=60)
+        self.assertEqual(len(gaps), 4)
+
+    def said(self, first):
+        with self.assertLogs(A.log, "INFO") as logs:
+            self.outage(0, 1, first=first)
+        return " ".join(logs.output)
+
+    def test_says_how_soon_it_tries_again(self):
+        self.assertIn("Bandoma dar kartą po 10 sek. (n – bandyti dabar)", self.said(first=False))
+
+    def test_does_not_offer_a_command_nobody_reads_yet(self):
+        text = self.said(first=True)                     # komandos skaitomos tik prisijungus
+        self.assertIn("Bandoma dar kartą po 10 sek.", text)
+        self.assertNotIn("bandyti dabar", text)
 
     def test_try_now_command_retries_once_not_forever(self):
         # 2026-12-16: „n“ gedimo metu – 2120 bandymų per 10 s, nes komanda niekada nebuvo „suvartojama“.
         with patch.object(A.ctl, "run_all", True), patch.object(A.ctl, "run_all_later", False):
-            naps, _ = self.outage(0, 3)
+            gaps, _ = self.outage(0, 3)
             self.assertFalse(A.ctl.run_all)
             self.assertTrue(A.ctl.run_all_later)
-        self.assertGreater(len(naps), 10 * 60)   # pirmas bandymas iš karto, kiti – po 10 ir 15 min.
+        self.assertEqual(gaps[0], 0)             # vienas bandymas iš karto, kiti – įprastai palaukus
+        self.assertTrue(all(gaps[1:]))
 
     def test_try_now_still_checks_everything_after_reconnect(self):
         with patch.object(A.ctl, "run_all", False), patch.object(A.ctl, "run_all_later", True), \
