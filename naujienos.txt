@@ -4,3 +4,4 @@ Teleportacijos ir mados žurnalo bandymai nebeprarandami: robotas grįžta prie�
 Mados žurnale langeliai renkami tiksliau, o mados mašina nebeleidžia arenos energijos, kai laimėti mažai vilties.
 Ramesnis ir aiškesnis langas: nustatymai išdėstyti per visą plotį, veiklos sąraše – tik tai, kas svarbu.
 Trumpam dingus internetui robotas vėl prisijungia per kelias sekundes, o paleistas be ryšio nebeišsijungia – laukia, kol ryšys grįš.
+Dienos užduotys nebepraleidžiamos: nuotrauka ir įvaizdžio pakeitimas nebeužstringa, o nepavykusi užduotis tą pačią dieną bandoma dar kartą.

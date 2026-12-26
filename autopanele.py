@@ -266,7 +266,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.7.2"                  # didinti, kai siunčiama nauja versija
+VERSION = "5.7.3"                  # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros
@@ -2888,7 +2888,8 @@ def playwright_reason(e):
     """Iš Playwright klaidos – paskutinė „laukimo“ eilutė (pvz. „... intercepts pointer events“, „element is not
     stable“), kad žurnale būtų matyti, KAS trukdė, o ne vien „Timeout 30000ms exceeded“."""
     lines = [ln.strip(" -=") for ln in str(e).splitlines()[1:] if ln.strip(" -=")]
-    lines = [ln for ln in lines if not ln.lower().startswith("call log")]
+    # „retrying click action“, „waiting 500ms“ – tik kartojimas, priežastis parašyta prieš jas
+    lines = [ln for ln in lines if not re.match(r"call log|retrying |waiting \d+ ?ms", ln, re.I)]
     return "; ".join(lines[-2:])[:240] if lines else ""
 
 
@@ -2908,6 +2909,18 @@ def mouse_click(el, wait=4000):
         except PlaywrightError:
             pass
         el.click(timeout=wait, force=True)
+
+
+def sure_click(el, what, wait=4000):
+    """Tikras pelės paspaudimas, o jei mygtukas nenustoja judėti ar yra uždengtas – tiesioginis (el.click()): žaidimo
+    mygtukai klauso ir jo. Žurnale lieka, kas trukdė."""
+    try:
+        el.click(timeout=wait)
+    except PlaywrightError as e:
+        if "Timeout" not in str(e):
+            raise
+        log.info("%s: pelės paspaudimas neįvyko (%s) – spaudžiama tiesiogiai.", what, playwright_reason(e) or short_error(e))
+        press(el)
 
 
 def click(page, selector):
@@ -4361,6 +4374,9 @@ QUEST_AUTO = {"400023": "wardrobe", "400002": "salon", "400022": "photo", "40002
               "400027": "link", "400026": "link",  # drabužinė, grožio salonas, Ladygram, video, Instagram, Facebook
               "400024": "booster", "400020": "apartment"}  # populiarumo priedas, buto pajamos
 QUEST_BY_TASKS = {"400001", "400003", "400013", "400014", "400015", "400019", "400021"}  # atlieka įprastos užduotys
+QUEST_RETRY_MIN = (30, 120, 360)   # nepavykusi užduotis kartojama tą pačią dieną: po tiek minučių nuo ankstesnio bandymo
+QUEST_NO_RETRY = {"400024"}        # priedai: nepavyksta tik tada, kai jie jau veikia, o vėliau juos panaudos priedų užduotis
+PHOTO_WAIT_SEC = 15                # kiek laukti nuotraukos po paspaudimo
 WARDROBE_TRY_CATEGORIES = ["21", "12", "16", "15", "6", "5", "8"]  # akiniai, kepurės, šalikai, žiedai, apyrankės, ...
 WARDROBE_URL = "/wardrobe.php?wardrobetype=lady&contenttype=categories&archive=0"
 WORN_JS = """() => [...document.querySelectorAll('#rightThumbsList .thumbnail-container-js')]
@@ -4399,18 +4415,17 @@ def wardrobe_change(page):
             continue
         press(cat)
         nap(3)
-        item = page.query_selector(".wardrobe-item-js")
+        item = next(iter(visible_elements(page, ".wardrobe-item-js")), None)   # paslėpto daikto paspausti neįmanoma
         if not item:
             continue
-        item.scroll_into_view_if_needed()
-        item.click()
+        sure_click(item, "Drabužinės daiktas")
         nap(1.5)
         # pirmas MATOMAS spalvos langelis (sąraše būna ir paslėptų 0×0 – juos spaudžiant viskas užstringa)
         color = next((c for c in page.query_selector_all(".itemColorTooltip .color-list dd")
                       if c.evaluate("e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }")), None)
         if not color:
             continue
-        color.click(timeout=10000)
+        sure_click(color, "Daikto spalva")
         nap(2.5)
         mid = page.evaluate(WORN_JS)
         added = [x for x in mid if x not in before]
@@ -4466,20 +4481,19 @@ def salon_change(page):
         el = page.query_selector(f"#{item_id}")
         if not el:
             return
-        el.scroll_into_view_if_needed()
-        el.click(timeout=10000)
+        sure_click(el, "Blakstienos")
         nap(2)
         colors = [c for c in page.query_selector_all("#itemColorTooltip a[id^=colorPicker], .itemColorTooltip .color-list dd")
                   if c.evaluate("e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }")]
         if colors:  # jei rodomas spalvų pasirinkimas – ta pati (arba pirma) spalva
             pick = next((c for c in colors if color and c.get_attribute("id") == f"colorPicker{color}"), colors[0])
-            pick.click(timeout=10000)
+            sure_click(pick, "Blakstienų spalva")
             nap(2)
 
     def save():
         b = page.query_selector("#save-bs-changes-btn")
         if b and page.evaluate(save_vis):
-            b.click(timeout=10000)
+            sure_click(b, "Grožio salono „Išsaugoti“")
             nap(4)
     if not open_lashes():
         return False
@@ -4516,9 +4530,15 @@ def photo_quest(page):
     if not wait_for(page, ".lg-photobooth-layout .take-photo-button", timeout=20):
         return False
     nap(2)
-    shutter = page.query_selector(".lg-photobooth-layout .take-photo-button")
-    shutter.click(timeout=10000)
-    ok = wait_for(page, ".share-button", timeout=15)  # pasirodė nuotrauka („išsaugota galerijoje“)
+    ok = False
+    for _ in range(2):  # kol fotobūdelė kraunasi, mygtukas paspaudimo nepaiso – tada spaudžiama dar kartą
+        shutter = page.query_selector(".lg-photobooth-layout .take-photo-button")
+        if not shutter:
+            break
+        sure_click(shutter, "Fotografavimo mygtukas")
+        ok = wait_for(page, ".share-button", timeout=PHOTO_WAIT_SEC)  # pasirodė nuotrauka („išsaugota galerijoje“)
+        if ok:
+            break
     nap(1)
     open_page(page, "/welcome.php", quiet=True)  # langas uždaromas – niekas nebendrinama
     return ok
@@ -4533,8 +4553,7 @@ def ladygram_like(page):
         el = next((e for e in page.query_selector_all(".post-likes-toggle")
                    if not e.evaluate("e => e.classList.contains('liked')")), None)
         if el:
-            el.scroll_into_view_if_needed()
-            el.click()
+            sure_click(el, "Ladygram širdelė")
             nap(2.5)
             return el.evaluate("e => e.classList.contains('liked')")  # spaudžiama tik nepamėgta – niekada „atšaukti“
         page.mouse.wheel(0, 2500)
@@ -4589,42 +4608,81 @@ def quest_goto(page, quest_id):
     return True
 
 
+def quest_retries():
+    """Šiandien nepavykusios užduotys, kurios dar bus kartojamos: {id: {"n": kiek kartų bandyta, "at": kada vėl}}."""
+    done = state.get("quests_auto")
+    return done.get("again") or {} if isinstance(done, dict) and done.get("day") == game_day() else {}
+
+
+def quests_auto_due():
+    """Ar laikas atlikti užduotis: nauja žaidimo para arba atėjo metas pakartoti nepavykusią."""
+    done = state.get("quests_auto")
+    if not isinstance(done, dict) or done.get("day") != game_day():
+        return True
+    return any(r["at"] <= time.time() for r in quest_retries().values())
+
+
 def quests_autocomplete(page):
-    """Kartą per žaidimo parą: atlieka neatliktas užduotis, kurias moka (niekada – „Atlikti pirkimą“)."""
+    """
+    Kartą per žaidimo parą: atlieka neatliktas užduotis, kurias moka (niekada – „Atlikti pirkimą“).
+    Nepavykusi (pvz. žaidimas neatsakė) tą pačią dieną kartojama dar iki 3 kartų (QUEST_RETRY_MIN).
+    """
     day = game_day()
     done = state.get("quests_auto") if isinstance(state.get("quests_auto"), dict) else {}
     if done.get("day") != day:
         done = {"day": day, "tried": []}
+    again = done.setdefault("again", {})
     quests = open_quest_list(page)
     if not quests:
         return False
-    state["quests_auto"] = done  # šiandien sąrašas jau peržiūrėtas – kitą kartą tik po 01:01
+    still_open = {q["id"] for q in quests if q["open"]}
+    for quest_id in [i for i in again if i not in still_open]:   # per tą laiką atliko žaidėja arba įprastos užduotys
+        del again[quest_id]
+    state["quests_auto"] = done  # šiandien sąrašas jau peržiūrėtas – toliau tik nepavykusios, visos vėl po 01:01
     save_state()
     did = False
     for q in quests:
-        if not q["open"] or q["id"] in QUEST_NEVER or q["id"] in QUEST_BY_TASKS or q["id"] in done["tried"]:
+        if not q["open"] or q["id"] in QUEST_NEVER or q["id"] in QUEST_BY_TASKS:
+            continue
+        failed = again.pop(q["id"], None)
+        if failed and failed["at"] > time.time():
+            again[q["id"]] = failed   # dar ne laikas
+            continue
+        if not failed and q["id"] in done["tried"]:
             continue
         kind = QUEST_AUTO.get(q["id"])
-        done["tried"].append(q["id"])
+        tries = failed["n"] + 1 if failed else 1
+        if q["id"] not in done["tried"]:
+            done["tried"].append(q["id"])
+        # kitas bandymas įrašomas iš anksto – kad užduotis nedingtų, jei naršyklė užstrigtų jos viduryje
+        if kind and q["id"] not in QUEST_NO_RETRY and tries <= len(QUEST_RETRY_MIN):
+            at = time.time() + QUEST_RETRY_MIN[tries - 1] * 60
+            if at < next_reset_ts():
+                again[q["id"]] = {"n": tries, "at": at}
         state["quests_auto"] = done
         save_state()
         if not kind:
             log.info("Dienos užduotis „%s“ (%s) – robotas jos dar nemoka.", q["name"], q["id"])
             continue
-        log.info("Dienos užduotis „%s“ – atliekama.", q["name"])
+        log.info("Dienos užduotis „%s“ – atliekama%s.", q["name"], f" ({tries}-as bandymas)" if failed else "")
         handler = {"wardrobe": wardrobe_change, "salon": salon_change, "ladygram_like": ladygram_like, "photo": photo_quest,
                    "link": lambda pg: quest_link(pg, q["id"]), "goto": lambda pg: quest_goto(pg, q["id"]),
                    "booster": boost_quest, "apartment": apartment_quest}[kind]
         try:
             ok = handler(page)
         except PlaywrightError as e:
-            log.info("Dienos užduotis „%s“: %s", q["name"], short_error(e))
+            why = playwright_reason(e)
+            log.info("Dienos užduotis „%s“: %s%s", q["name"], short_error(e), f" (priežastis: {why})" if why else "")
             ok = False
         after = {x["id"]: x for x in (open_quest_list(page) or [])}
         if ok and q["id"] in after and not after[q["id"]]["open"]:
             log.info("Dienos užduotis „%s“ atlikta.", q["name"])
             count("quests_auto", quiet=True)
             did = True
+            again.pop(q["id"], None)
+            save_state()
+        elif q["id"] in again:
+            log.info("Dienos užduoties „%s“ atlikti nepavyko – bandysiu dar kartą %s.", q["name"], when(again[q["id"]]["at"]))
         else:
             log.info("Dienos užduoties „%s“ atlikti nepavyko – šiandien daugiau nebandysiu.", q["name"])
     return did
@@ -4696,8 +4754,16 @@ def claim_daily_chests(page, list_open=False):
 
 
 def quests_task(page):
-    """Dienos užduotys: kartą per parą atliekamos tos, kurias robotas moka; atsiimami atliktų užduočių raktai ir skrynios."""
-    if (state.get("quests_auto") or {}).get("day") != game_day() and quests_autocomplete(page):
+    """Dienos užduotys. Grąžina, po kiek sekundžių grįžti, jei nepavykusią reikia pakartoti anksčiau nei įprasta."""
+    quests_visit(page)
+    left = min((r["at"] for r in quest_retries().values()), default=math.inf) - time.time()
+    # laikas jau praėjo – sąrašas neatsidarė: užeinama kaip įprasta, o ne kas minutę
+    return max(60, left) if 0 < left <= TASK_INTERVAL_MIN["dienos_uzduotys"] * 60 else None
+
+
+def quests_visit(page):
+    """Kartą per parą atliekamos užduotys, kurias robotas moka; atsiimami atliktų užduočių raktai ir skrynios."""
+    if quests_auto_due() and quests_autocomplete(page):
         state.pop("quests_idle_badge", None)
     if chests_due():
         claim_daily_chests(page)
