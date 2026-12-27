@@ -266,7 +266,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.7.3"                  # didinti, kai siunčiama nauja versija
+VERSION = "5.7.4"                  # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros
@@ -334,6 +334,8 @@ SOL_MAX_STEPS = 150              # soliteris: saugiklis – daugiausiai tiek vei
 SOL_FREE_DRAW_MIN = 20           # soliteris: nemokamas traukimas kas tiek minučių
 SOL_DRAW_MAX_PRICE = 2           # soliteris: mokamas traukimas – ne brangiau nei tiek smaragdų
 GIFTS_DAILY_EMERALDS = 200       # dovanos: ne daugiau tiek smaragdų per parą dovanoms pirkti / atidaryti (keičiama „dovanos <N>“; 0 – nepirkti)
+PETS_DOLLAR_RESERVE = 5_000_000   # augintiniams dolerių neleisti žemiau šios ribos; nustatoma tik tam, kas pirmą kartą paleidęs turi daugiau
+PETS_LIMIT_WAIT_H = 2          # pasiekus ribą – kas kiek valandų tikrinti, ar jau vėl užtenka
 EMERALD_RESERVE = 500           # bendras smaragdų rezervas: renginiai ir skambučiai neišleidžia žemiau šios ribos („rezervas <N>“)
 GIFTS_KEEP_EMERALDS = 300        # dovanos: pirkti tik jei po pirkimo liks bent tiek smaragdų
 GIFTS_LAST_HOURS = 6             # dovanos: paskutinėmis renginio valandomis likusius keksiukus išleisti mažesnei dovanai
@@ -567,6 +569,7 @@ Komandos (kol robotas veikia, įrašyk ir spausk Enter):
     mados_taskai – kaip skirstyti mados taškus (sim – visi po lygiai, asim – tik į pasirinktus status)
     mm – Mados mašinos nustatymai (mm nemokamai / doleriai / energija); mmlimitas <N> – dienos dolerių riba
     vaikinas <N> – kiek smaragdų per parą leisti skambučiams vaikinui (vaikinas 0 – neskambinti)
+    augintiniai <N> – žaisti su augintiniais tik kol lieka bent N dolerių (augintiniai 0 – be ribos)
     priedai – populiarumo priedai: rezervas kiekvienai rūšiai, pirkimas už dolerius, ar jie padeda arenoje
     rezervas <N> – bendras smaragdų rezervas: žemiau jo smaragdų neišleidžiama (numatyta 500)
     automatas <N> – lošimų automatas: kiek smaragdų per parą leisti sukimams (automatas 0 – nesukti)
@@ -985,6 +988,17 @@ def command_listener():
             else:
                 print(f"Kartojami renginiai: {'renkamasi automatiškai' if state.get('flashback_auto', True) else 'išjungta'}"
                       f" (moka: {', '.join(FLASHBACK_PLAYABLE)}).  kartojami on / kartojami off")
+        elif cmd in ("augintiniai", "pets"):
+            if arg.isdigit():
+                state["pets_dollar_reserve"] = int(arg)
+                state.pop("pets_limit_noted", None)
+                save_state()
+                log.info("Augintiniai: %s.", f"žaidžiama tik kol lieka bent {fmt(int(arg))} dolerių" if int(arg) else "be dolerių ribos")
+                if "augintiniai" in ctl.enabled:
+                    schedule["augintiniai"] = 0
+            else:
+                print(f"Augintiniams paliekama bent {fmt(pets_dollar_reserve())} dolerių (0 – be ribos).\n"
+                      "    augintiniai 5000000 – pakeisti")
         elif cmd in ("vaikinas", "bf"):
             if arg.isdigit():
                 state["bf_call_limit"] = int(arg)
@@ -2754,7 +2768,8 @@ HEADER_JS = """() => {
                 const i = b.querySelector('[class*=indicator], [class*=badge], [class*=notification]')
                        || (b.parentElement && b.parentElement.querySelector('[class*=indicator], [class*=badge], [class*=notification]'));
                 if (!i || !i.getClientRects().length || /\\b(hidden|display-none)\\b/.test(i.className)) return 0;
-                return parseInt(i.textContent) || 1; })(),
+                const n = parseInt(i.textContent);   // žaidime ženkliukas yra visada: be prizų – paslėptas skaičius 0
+                return isNaN(n) ? 1 : n; })(),
             season_claim: badge("button[data-perm='fashion_seasons'] .claim-rewards-indicator"),
             season: (() => { const b = q("button[data-perm='fashion_seasons'] .progress-bar");
                              return b ? {now: +b.dataset.currentProgress, need: +b.dataset.progressNeeded} : null; })()};
@@ -2773,6 +2788,7 @@ def read_header(page):
     if name and len(name) <= 40 and state.get("lady_name") != name:
         state["lady_name"] = name  # Discord žinutėse rodoma, kieno robotas
         save_state()
+    pets_reserve_init(h.get("dollars"))
     old_level, old_left = header.get("level"), header.get("exp_left")
     lvl, left = h.get("level"), h.get("exp_left")
     if old_level and lvl and lvl > old_level:
@@ -2871,6 +2887,12 @@ def number(page, selector):
     text = re.sub(r"[\s .,]", "", el.text_content() or "")
     m = re.search(r"\d+", text)
     return int(m.group()) if m else 0
+
+
+def short_number(text):
+    """Skaičius, kaip jį viršuje rašo žaidimas: „8.74m“ → 8740000, „850.2k“ → 850200, „99,999“ → 99999. Kitaip – None."""
+    m = re.fullmatch(r"(\d[\d\s,]*(?:\.\d+)?)([km]?)", (text or "").strip().lower())
+    return round(float(re.sub(r"[\s,]", "", m[1])) * {"": 1, "k": 1000, "m": 1_000_000}[m[2]]) if m else None
 
 
 def text_of(page, selector):
@@ -3709,6 +3731,24 @@ ALL_PETS_JS = """() => [...document.querySelectorAll('button.trainPet, #trainPet
 SEL_ALL_PETS = "button.trainPet, #trainPet"
 
 
+def pets_dollar_reserve():
+    """Kiek dolerių palikti, žaidžiant su augintiniais (0 – be ribos)."""
+    v = state.get("pets_dollar_reserve", 0)
+    return v if isinstance(v, int) and v >= 0 else 0
+
+
+def pets_reserve_init(dollars):
+    """Kartą, pirmą kartą pamačius likutį: ribą gauna tik tas, kas turi daugiau – kitam augintiniai staiga sustotų."""
+    have = short_number(dollars)
+    if have is None or "pets_dollar_reserve" in state:
+        return
+    state["pets_dollar_reserve"] = PETS_DOLLAR_RESERVE if have >= PETS_DOLLAR_RESERVE else 0
+    save_state()
+    if state["pets_dollar_reserve"]:
+        log.info("Augintiniams doleriai bus leidžiami tik kol jų lieka bent %s (ribą gali pakeisti nustatymuose).",
+                 fmt(PETS_DOLLAR_RESERVE))
+
+
 def pets_task(page):
     """
     Visi augintiniai yra puslapio HTML (rodomas vienas – karuselė): perskaito jų būsenas, randa pigiausią, su kuriuo
@@ -3747,6 +3787,15 @@ def pets_task(page):
         log.info("Augintinio, su kuriuo galima žaisti, nerasta.")
         return None
     pick = ready[0]
+    keep, have = pets_dollar_reserve(), short_number(header.get("dollars"))   # likutį ką tik perskaitė open_page
+    if keep and (have is None or have - pick["price"] < keep):
+        if not state.get("pets_limit_noted"):
+            state["pets_limit_noted"] = True
+            save_state()
+            log.info("Augintiniai: turima %s dolerių, o kitas žaidimas kainuoja %s – paliekama bent %s, todėl palaukiama.",
+                     "?" if have is None else fmt(have), fmt(pick["price"]), fmt(keep))
+        return PETS_LIMIT_WAIT_H * 3600
+    state.pop("pets_limit_noted", None)
     for _ in range(len(pets) + 1):  # atsukama iki pasirinkto augintinio
         if page.evaluate(ALL_PETS_JS)[pick["i"]]["inView"] or not click(page, SEL_PET_NEXT):
             break

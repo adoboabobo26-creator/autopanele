@@ -49,6 +49,7 @@ FP_STATS = [("style", "Elegancija"), ("creativity", "Kūrybiškumas"), ("devotio
 #   decks  – laimingųjų kortų kaladės (kelios iš 1–20)
 EM = "smaragd. per parą"
 FIELDS = {
+    "augintiniai": [("int", "pets_dollar_reserve", "Žaisti, kol lieka bent", "dolerių (0 – be ribos)")],
     "vaikinas": [("int", "bf_call_limit", "Skambučiams", EM)],
     "renginys": [
         ("int", "map_daily_emeralds", "Žemėlapis", EM),
@@ -209,6 +210,7 @@ def read_current(ap):
     return {
         "enabled": [m for m in ALL if m in (ap.ctl.enabled or st.get("enabled") or [])],
         "emerald_reserve": ap.emerald_reserve(),
+        "pets_dollar_reserve": ap.pets_dollar_reserve(),
         "bf_call_limit": ap.bf_call_limit(),
         "map_daily_emeralds": ap.map_daily_limit(),
         "sol_daily_emeralds": ap.sol_daily_limit(),
@@ -277,6 +279,9 @@ def apply(ap, cfg):
         st[key] = cfg[key]
     if "emerald_reserve" in changed:
         st.pop("reserve_noted", None)
+    if "pets_dollar_reserve" in changed:   # nepakeista neįrašoma – ją pats nustato robotas, pirmą kartą pamatęs likutį
+        st["pets_dollar_reserve"] = cfg["pets_dollar_reserve"]
+        st.pop("pets_limit_noted", None)
     prof = dict(st.get("sol_profile") or {})
     prof.update(draws=cfg["sol_draws"], packs=cfg["sol_packs"], gift_value=cfg["sol_gift_value"], gift_value_set=True)
     st["sol_profile"] = prof

@@ -5,3 +5,4 @@ Mados žurnale langeliai renkami tiksliau, o mados mašina nebeleidžia arenos e
 Ramesnis ir aiškesnis langas: nustatymai išdėstyti per visą plotį, veiklos sąraše – tik tai, kas svarbu.
 Trumpam dingus internetui robotas vėl prisijungia per kelias sekundes, o paleistas be ryšio nebeišsijungia – laukia, kol ryšys grįš.
 Dienos užduotys nebepraleidžiamos: nuotrauka ir įvaizdžio pakeitimas nebeužstringa, o nepavykusi užduotis tą pačią dieną bandoma dar kartą.
+Augintiniai nebeišleidžia visų dolerių: nustatymuose gali pasirinkti, kiek jų visada palikti.
