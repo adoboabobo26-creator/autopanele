@@ -5,9 +5,10 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QImage,
 from PySide6.QtWidgets import QDialog, QFileDialog, QFrame, QGridLayout, QLabel, QSizePolicy, QWidget
 import autopanele_info as info
 import autopanele_istorija as H
+from autopanele_logo import logo_image
 from autopanele_stilius import THEMES
-from autopanele_qt_ui import (P, IGNORE, HOVER, MOTION, EXP, Graph, Scroll, Symbol, animate, box, button, check, compact,
-                              explain, explain_text, frame, full, icon, label, mix, row)
+from autopanele_qt_ui import (DISPLAY, P, IGNORE, HOVER, MOTION, EXP, Graph, Scroll, Symbol, animate, box, button, check, compact,
+                              explain, explain_text, frame, full, icon, label, mix, pixmap, row)
 
 WEEKDAYS = ("Pr","An","Tr","Kt","Pn","Št","Sk")
 
@@ -615,7 +616,7 @@ def week_image(facts, portrait):
     p.setRenderHints(QPainter.Antialiasing|QPainter.SmoothPixmapTransform|QPainter.TextAntialiasing)
 
     def text(x,y,w,h,value,size,tone="text",bold=False,align=Qt.AlignLeft):
-        font = QFont(["Segoe UI Variable Display","Segoe UI"])
+        font = QFont(DISPLAY)
         font.setBold(bold)
         while size>18:
             font.setPixelSize(size)
@@ -699,7 +700,7 @@ class WeekDialog(QDialog):
             check(b,k==i)
         self.monday = self.mondays[i]
         facts = week_facts(self.app.ap,self.monday)
-        self.image = week_image(facts,self.app.portrait.picture)
+        self.image = week_image(facts,pixmap(logo_image(256)))
         scale = self.devicePixelRatioF()
         small = QPixmap.fromImage(self.image).scaled(round(480*scale),round(480*scale),Qt.KeepAspectRatio,Qt.SmoothTransformation)
         small.setDevicePixelRatio(scale)

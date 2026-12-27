@@ -283,6 +283,79 @@ class WindowTest(unittest.TestCase):
         a.refresh_status()
         self.assertFalse(any(tile.glow for tile,_ in page.rows.values()))
 
+    def test_the_eye_shows_what_the_robot_is_doing(self):
+        a,ctl = self.app,self.app.ap.ctl
+        def eye():
+            """Average colour of the robot eye, as painted."""
+            self.paint()
+            hero = a.portrait
+            image = hero.grab().toImage()
+            k = image.width()/hero.width()
+            x,y = (int(v*k) for v in (ui.EYE_AT[0]*ui.SIDE,ui.EYE_AT[1]*ui.TALL))
+            spots = [image.pixelColor(x+dx,y+dy) for dx in range(-9,10) for dy in range(-5,6)]
+            return [sum(getattr(c,part)() for c in spots)/len(spots) for part in ("red","green","blue")]
+        for theme in range(2):
+            a.refresh_status()
+            red = eye()
+            self.assertGreater(red[0],red[2]+50)
+            with patch.object(ctl,"takeover","active"):
+                a.refresh_status()
+                blue = eye()
+                self.assertGreater(blue[2],blue[0]+50)
+            with patch.object(ctl,"paused",True):
+                a.refresh_status()
+                amber = eye()
+                self.assertTrue(amber[0]>amber[1]>amber[2]+20,amber)
+            with patch.dict(a.ap.offline,since=time.time()-600):
+                a.refresh_status()
+                self.assertLess(max(eye()),100)                        # no connection: the light is out
+            a.refresh_status()
+            self.assertEqual(eye(),red)
+            a.toggle_theme()
+
+    def test_every_state_name_fits_under_the_portrait(self):
+        a = self.app
+        a.root.resize(1000,640)
+        self.paint()
+        pill = a.pill
+        for text in ("Pristabdyta","Jungiamasi","Nėra ryšio","Perimama…","Valdai tu"):
+            self.assertLess(pill.fontMetrics().horizontalAdvance(text),pill.width()-16,text)
+        last = a.portrait.mapTo(a.root,QPoint(0,a.portrait.height())).y()
+        spots = [w.mapTo(a.root,QPoint(0,0)).y() for w in a.nav.values()]+[a.lady.mapTo(a.root,QPoint(0,0)).y()]
+        self.assertEqual(sorted([last]+spots),[last]+spots)            # nothing lies on top of anything else
+        self.assertLess(a.browser_btn.mapTo(a.root,QPoint(0,a.browser_btn.height())).y(),640)
+
+    def test_timeline_countdown_and_rows(self):
+        a,ap = self.app,self.app.ap
+        now = time.time()
+        with patch.object(ap,"schedule",{"dvikovos":now+30*60-5,"konkursas":now+3*3600,"butas":now+4*3600}):
+            a.navigate("dashboard")
+            self.paint()
+            up = a.pages["dashboard"].upcoming
+            self.assertEqual((up.rows[0][2],up.share),("po 30 min.",.5))
+            self.assertEqual(up.fitting_rows(),3)
+            places = [up.place(i) for i in range(3)]
+            self.assertFalse(any(x.intersects(y) for x,y in zip(places,places[1:])))
+            self.assertLessEqual(places[-1].bottom(),up.height())
+        with patch.object(ap,"schedule",{"dvikovos":now+5*3600}):
+            a.refresh_status()
+            self.assertEqual(up.share,1.0)
+        a.refresh_status()
+
+    def test_jewels_are_drawn(self):
+        from PySide6.QtGui import QImage, QPainter
+        seen = set()
+        for name in (*ui.FACETS,"coin"):
+            image = QImage(48,48,QImage.Format_ARGB32)
+            image.fill(0)
+            p = QPainter(image)
+            ui.draw_jewel(p,name,"#59dfbc",0,0,48)
+            p.end()
+            shades = {image.pixel(x,y) for x in range(4,44,2) for y in range(4,44,2)}
+            self.assertGreater(len(shades),4,name)
+            seen.add(bytes(image.constBits()))
+        self.assertEqual(len(seen),6)
+
     def test_motion_and_celebration(self):
         from PySide6.QtTest import QTest
         a = self.app
@@ -301,11 +374,11 @@ class WindowTest(unittest.TestCase):
                 switch.setChecked(True)
                 with patch.object(a.ap.ctl,"status","vykdoma užduotis „dvikovos“"):
                     a.refresh_status()
-                    self.assertIsNotNone(a.portrait.spin)
+                    self.assertIsNotNone(a.portrait.pulse)
                     QTest.qWait(600)
                     self.paint()
                 a.refresh_status()
-                self.assertIsNone(a.portrait.spin)
+                self.assertIsNone(a.portrait.pulse)
                 self.assertEqual(switch.at,1.0)
                 self.assertTrue(a.toaster.isVisible())
                 QTest.qWait(3600)

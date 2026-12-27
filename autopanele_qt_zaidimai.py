@@ -1,11 +1,11 @@
 """Vykstantys renginiai pradžios lange: kiekvieno žaidimo lenta nupiešiama tokia, kokią robotas matė paskutinį kartą."""
 import re
 import time
-from PySide6.QtCore import QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QAbstractButton, QGridLayout, QSizePolicy, QWidget
 import autopanele_info as info
-from autopanele_qt_ui import P, IGNORE, HOVER, explain, icon, mix
+from autopanele_qt_ui import DISPLAY, P, IGNORE, HOVER, explain, icon, mix
 
 SIGN = {"solitaire":"cards","teleport":"house","map":"map","gifts":"gift","fashion_magazine":"star","dice":"dice",
         "calendar":"table","blocks":"grid","slot":"slot","board":"quest","memory":"cards","mados_masina":"slot"}
@@ -35,7 +35,7 @@ def paint_columns(p, box, columns):
     x0 = box.x()+(box.width()-wide*n-4*(n-1))/2
     light = QColor(P["bg"]).lightness()>128
     face,back = "#ffffff" if light else "#fff7f3",mix(P["track"],P["text"],.16)
-    font = QFont(["Segoe UI Variable Display","Segoe UI"])
+    font = QFont(DISPLAY)
     font.setPixelSize(max(8,round(wide*.62)))
     font.setBold(True)
     p.setFont(font)
@@ -300,8 +300,9 @@ class Energy(QWidget):
         p.setPen(Qt.NoPen)
         n = min(self.most,24)
         full = round(self.now*n/self.most)
-        step = self.width()/n
+        step,lean = self.width()/n,6          # pasviros padalos – kaip prietaiso skydelyje
         for i in range(n):
             p.setBrush(QColor(P[self.tone] if i<full else P["track"]))
-            p.drawRoundedRect(QRectF(i*step+1,12,max(1,step-2),20),2.5,2.5)
+            x,wide = i*step*(self.width()-lean)/self.width(),max(1,step-3)
+            p.drawPolygon(QPolygonF([QPointF(x+lean,13),QPointF(x+lean+wide,13),QPointF(x+wide,31),QPointF(x,31)]))
         p.end()

@@ -15,8 +15,9 @@ import autopanele_info as info
 import autopanele_istorija as H
 import autopanele_moduliai as M
 from autopanele_qt_ui import (P, MOTION, THEMES, theme, box, frame, row, label, button, check, pixmap, refresh_icon,
-                              Portrait, Toast, Celebration, Elided, Graph, HOVER, explain,
+                              Toast, Celebration, Elided, Graph, HOVER, explain,
                               explain_text)
+from autopanele_qt_puosyba import EYE_AT, FACETS, SIDE, TALL, Heroine, draw_jewel  # noqa: F401 (matmenys – ir patikroms)
 from autopanele_qt_pages import Dashboard, Settings, Stats, Log, saving, greeting, brief, solid
 
 TONE = QTextFormat.UserProperty   # žurnalo teksto spalvos pavadinimas – pakeitus temą perdažoma pagal jį
@@ -112,14 +113,13 @@ class App(G.App):
 
     def build(self):
         outer = box(self.root,True,0)
-        side = frame(outer,"side",(16,18,16,14),gap=5)
-        side.parentWidget().setFixedWidth(216)
-        self.portrait = Portrait(side,pixmap(G.logo_image(196)))
+        whole = frame(outer,"side",0,gap=0)
+        whole.parentWidget().setFixedWidth(216)
+        self.portrait = Heroine(whole,G.APP_NAME)
+        self.pill = self.portrait.pill
+        side = box(gap=5,pad=(16,13,16,14))
+        whole.addLayout(side,1)
         explain(self.portrait,lambda:info.robot(self.ap,self.bot_state()[0],self.bot_state()[2]))
-        side.addSpacing(4)
-        label(side,G.APP_NAME,"brand").setAlignment(Qt.AlignCenter)
-        label(side,"SuperPanelės robotas · v"+str(self.ap.VERSION)).setAlignment(Qt.AlignCenter)
-        side.addSpacing(15)
         self.nav = {}
         for key,text,sym in self.PAGES:
             self.nav[key] = button(side,"  "+text,lambda k=key:self.navigate(k),"nav",sym,True)
@@ -141,8 +141,6 @@ class App(G.App):
         head.addLayout(titles,1)
         self.title = label(titles,"","title")
         self.sub = Elided(titles)
-        self.pill = label(head,"","pill")
-        self.pill.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Fixed)
         self.pause = button(head," Pauzė",lambda:self.send("p"),symbol="pause")
         every = button(head," Patikrinti viską",lambda:self.send("n"),symbol="bolt")
         self.take = button(head," Perimti kontrolę",self.toggle_takeover,"primary","gamepad")
@@ -165,8 +163,9 @@ class App(G.App):
         self.pages = {"dashboard":Dashboard(self),"stats":Stats(self),"settings":Settings(self),"log":Log(self)}
         for w in self.pages.values():
             self.stack.addWidget(w)
-        self.status = label(main,"","status")
-        self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+        foot = row(main,0)
+        self.status = label(foot,"","status",1)
+        label(foot,"v"+str(self.ap.VERSION),"status")
         self.notice = QTimer(self.root)
         self.notice.setSingleShot(True)
         self.toaster = Toast(self.root)
@@ -346,7 +345,7 @@ class App(G.App):
         active = ctl.takeover=="active"
         requested = ctl.takeover=="request"
         state,tone,why = self.bot_state()
-        self.pill.setText("●  "+state)
+        self.pill.setText(state)
         self.pill.setToolTip(why)
         style = "color:"+P[tone]
         if self.pill.styleSheet()!=style:
@@ -359,7 +358,7 @@ class App(G.App):
         self.set_symbol(self.take,"hand_back" if active else "close" if requested else "gamepad")
         self.set_symbol(self.theme_btn,"sun" if self.gui["theme"]=="dark" else "moon")
         self.set_symbol(self.browser_btn,"eye" if ctl.headless else "eye_off")
-        self.portrait.set_working(tone=="ok" and "vykdoma" in str(ctl.status) and self.awake())
+        self.portrait.show_state(tone,tone=="ok" and "vykdoma" in str(ctl.status) and self.awake())
         if self.page=="dashboard":
             hello,facts = greeting(ap)
             self.title.setText(hello)

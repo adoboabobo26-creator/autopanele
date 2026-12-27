@@ -6,3 +6,4 @@ Ramesnis ir aiškesnis langas: nustatymai išdėstyti per visą plotį, veiklos 
 Trumpam dingus internetui robotas vėl prisijungia per kelias sekundes, o paleistas be ryšio nebeišsijungia – laukia, kol ryšys grįš.
 Dienos užduotys nebepraleidžiamos: nuotrauka ir įvaizdžio pakeitimas nebeužstringa, o nepavykusi užduotis tą pačią dieną bandoma dar kartą.
 Augintiniai nebeišleidžia visų dolerių: nustatymuose gali pasirinkti, kiek jų visada palikti.
+Nauja išvaizda: tavo herojė matoma visuose puslapiuose, o jos robotiška akis rodo, ką robotas veikia – raudona – dirba, geltona – pauzė, mėlyna – žaidi tu, užgesusi – kažkas negerai.

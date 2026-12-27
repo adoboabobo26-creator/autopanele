@@ -53,6 +53,8 @@ def repeat(owner, ms, step, frame=80):
 
 
 P = {}
+# Antraštės ir skaičiai – matavimo prietaisų raštu (yra kiekviename Windows 10 / 11), visa kita – įprastu
+DISPLAY = ["Bahnschrift","Segoe UI Variable Display","Segoe UI"]
 EXP = QSizePolicy.Policy.Expanding
 IGNORE = QSizePolicy.Policy.Ignored
 
@@ -98,16 +100,16 @@ def theme(root, name):
     QFrame#first { background:transparent; border:none; }
     QLabel { background:transparent; color:@text; border:none; }
     QLabel#sub { color:@muted; font-size:12px; }
-    QLabel#title { font:700 24px "Segoe UI Variable Display","Segoe UI"; }
-    QLabel#headline { font:700 21px "Segoe UI Variable Display","Segoe UI"; }
-    QLabel#brand { font:700 20px "Segoe UI Variable Display","Segoe UI"; }
+    QLabel#title { font:700 24px "Bahnschrift","Segoe UI Variable Display","Segoe UI"; }
+    QLabel#headline { font:700 21px "Bahnschrift","Segoe UI Variable Display","Segoe UI"; }
+    QLabel#brand { font:700 20px "Bahnschrift","Segoe UI Variable Display","Segoe UI"; }
     QLabel#bold { font-size:15px; font-weight:600; }
     QLabel#module { font-size:14px; font-weight:600; }
-    QLabel#value { font:700 21px "Segoe UI Variable Display","Segoe UI"; }
+    QLabel#value { font:700 21px "Bahnschrift","Segoe UI Variable Display","Segoe UI"; }
     QLabel#section { font-size:15px; font-weight:600; padding-top:8px; }
     QLabel#group { color:@muted; font-size:12px; font-weight:600; padding:1px 8px 3px 8px; }
     QLabel#when { font-size:12px; color:@text; }
-    QLabel#pill { padding:6px 8px; color:@ok; font-weight:600; }
+    QLabel#pill { padding:0 8px 2px 8px; color:@ok; font-weight:600; }
     QLabel#status { border-top:1px solid @border; color:@muted; padding:7px 22px; font-size:12px; }
     QLabel#toast { background:@surface2; border:1px solid @soft_border; border-radius:17px; padding:8px 18px;
                    font-weight:600; }
@@ -419,40 +421,6 @@ class Switch(QAbstractButton):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(mix(P["muted"],P["primary"],self.at)))
         p.drawEllipse(QPointF(10+16*self.at,10),5.5+self.at,5.5+self.at)
-        p.end()
-
-
-class Portrait(QWidget):
-    """Roboto portretas su spalvotu žiedu. Kol robotas ką nors daro – žiedas lėtai sukasi."""
-    def __init__(self, layout, picture):
-        super().__init__()
-        self.picture, self.angle, self.spin = picture, 60.0, None
-        self.setFixedSize(98,98)
-        layout.addWidget(self,0,Qt.AlignHCenter)
-
-    def set_working(self, on):
-        if (on and MOTION["on"]) == (self.spin is not None):
-            return
-        if self.spin:
-            self.spin.stop()
-            self.spin.deleteLater()
-            self.spin = None
-        else:
-            self.spin = repeat(self,9000,self.turn)
-
-    def turn(self, v):
-        self.angle = 60-360*v
-        self.update()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing|QPainter.SmoothPixmapTransform)
-        ring = QConicalGradient(QPointF(49,49),self.angle%360)
-        for at,tone in ((0,"primary"),(.35,"gold"),(.7,"violet"),(1,"primary")):
-            ring.setColorAt(at,QColor(P[tone]))
-        p.setPen(QPen(ring,2.6))
-        p.drawEllipse(QPointF(49,49),46.5,46.5)
-        p.drawPixmap(QRectF(7,7,84,84),self.picture,QRectF(self.picture.rect()))
         p.end()
 
 
@@ -823,9 +791,13 @@ class Graph(QWidget):
         if not self.trend:
             gap = w/len(values)
             p.setPen(Qt.NoPen)
-            soft = QColor(mix(shade,P["surface"],.58 if h<50 else .3))
+            fade = .5 if h<50 else .25
+            lit,soft = QLinearGradient(0,0,0,h),QLinearGradient(0,0,0,h)
+            for at,dim in ((0,0),(1,.45)):
+                lit.setColorAt(at,QColor(mix(shade,P["surface"],dim*.6)))
+                soft.setColorAt(at,QColor(mix(shade,P["surface"],fade+dim*(1-fade))))
             for i,v in enumerate(values):   # šiandiena – ryški, ankstesnės dienos – blankesnės
-                p.setBrush(QColor(P["track"]) if not v else color if i in (self.hover,len(values)-1) else soft)
+                p.setBrush(QColor(P["track"]) if not v else lit if i in (self.hover,len(values)-1) else soft)
                 size = max(2,(h-1)*v/max(peak,1))
                 p.drawRoundedRect(QRectF(i*gap+1,h-size,max(1,gap-2),size),2,2)
             return

@@ -4,17 +4,18 @@ import re
 import time
 from datetime import date, timedelta
 from PySide6.QtCore import QLocale, Qt, QRect, QRectF
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (QWidget, QLabel, QGridLayout, QSpinBox, QComboBox,
                               QPlainTextEdit, QTableWidget, QTableWidgetItem, QStackedWidget,
                               QAbstractItemView, QSizePolicy, QLineEdit, QStyledItemDelegate)
 import autopanele_info as info
 import autopanele_istorija as H
 import autopanele_moduliai as M
-from autopanele_qt_ui import (P, IGNORE, Scroll, Graph, Switch, Elided, Symbol, Tile, Option, HOVER, box, row, frame, explain,
+from autopanele_qt_ui import (DISPLAY, P, IGNORE, Scroll, Graph, Switch, Elided, Symbol, Tile, Option, HOVER, box, row, frame, explain,
                                explain_text, label, button, check, pick, compact, full, icon as symbol_icon)
 
 from autopanele_qt_istorija import Away, Chase, Collection, Overview, WeekDialog
+from autopanele_qt_puosyba import Jewel
 from autopanele_qt_zaidimai import Energy, EventShelf, Feed
 
 # Modulių piktogramos (vieno stiliaus, piešiamos pačios programos) ir jų spalvos pagal grupę
@@ -121,7 +122,7 @@ def plain(layout, role, count):
 def fitting(text, width):
     """Didžiausias šrifto dydis, kuriuo skaičius telpa kortelėje."""
     for size in (21,19,17,15):
-        font = QFont(["Segoe UI Variable Display","Segoe UI"])
+        font = QFont(DISPLAY)
         font.setPixelSize(size)
         font.setBold(True)
         if QFontMetrics(font).horizontalAdvance(text)<=width-2:
@@ -155,27 +156,34 @@ class Number(QLabel):
 
 
 class Upcoming(QWidget):
-    """Artimiausi darbai: rodoma tiek eilučių, kiek telpa."""
-    ROW = 31
+    """Artimiausi darbai laiko juostoje. Pirmasis – su žiedu, kuris tuštėja: pilnas reiškia valandą ar daugiau."""
+    FIRST, ROW = 62, 31
 
     def __init__(self, layout):
         super().__init__()
-        self.rows = []
-        self.setMinimumHeight(self.ROW*3)
+        self.rows, self.share = [], 1.0
+        self.setMinimumHeight(self.FIRST+2*self.ROW)
         self.setSizePolicy(IGNORE,IGNORE)
         self.setMouseTracking(True)
         self.hover, self.about = None, lambda i:None
         layout.addWidget(self,1)
 
+    def place(self, i):
+        """Kur nupiešta i-oji eilutė."""
+        return QRect(0,0,self.width(),self.FIRST-6) if i==0 else QRect(0,self.FIRST+(i-1)*self.ROW,self.width(),self.ROW-3)
+
+    def fitting_rows(self):
+        return min(len(self.rows),1+max(0,(self.height()-self.FIRST)//self.ROW))
+
     def mouseMoveEvent(self, e):
-        i = int(e.position().y()//self.ROW)
-        i = i if i<min(len(self.rows),self.height()//self.ROW) else None
+        spot = e.position().toPoint()
+        i = next((i for i in range(self.fitting_rows()) if self.place(i).contains(spot)),None)
         if i!=self.hover:
             self.hover = i
             if i is None:
                 HOVER.unpeek()
             else:
-                HOVER.peek(self,QRect(0,i*self.ROW,self.width(),self.ROW-3),self.about(i))
+                HOVER.peek(self,self.place(i),self.about(i))
             self.update()
 
     def leaveEvent(self, e):
@@ -183,9 +191,10 @@ class Upcoming(QWidget):
         HOVER.unpeek()
         self.update()
 
-    def show_rows(self, rows):
-        if rows!=self.rows:
-            self.rows = rows
+    def show_rows(self, rows, share=1.0):
+        """share – kiek valandos liko iki pirmojo darbo (0–1)."""
+        if (rows,share)!=(self.rows,self.share):
+            self.rows,self.share = rows,share
             self.setAccessibleDescription("; ".join(f"{title} {when}" for _,title,when,_ in rows))
             self.update()
 
@@ -196,26 +205,51 @@ class Upcoming(QWidget):
         if not self.rows:
             p.setPen(QColor(P["muted"]))
             p.drawText(0,0,w,self.ROW,Qt.AlignVCenter,"Laukiama grafiko…")
-        for i,(sign,title,when,tone) in enumerate(self.rows[:self.height()//self.ROW]):
-            y = i*self.ROW
-            first = i==0
-            if first or i==self.hover:
+        for i in range(self.fitting_rows()):
+            sign,title,when,tone = self.rows[i]
+            spot = self.place(i)
+            if i==0 or i==self.hover:
                 shade = QColor(P[tone])
-                shade.setAlpha(30 if first else 18)
+                shade.setAlpha(30 if i==0 else 18)
                 p.setPen(Qt.NoPen)
                 p.setBrush(shade)
-                p.drawRoundedRect(QRectF(0,y,w,self.ROW-3),9,9)
-            symbol_icon(sign,P[tone]).paint(p,8,y+6,16,16)
-            font = self.font()
-            font.setBold(first)
-            p.setFont(font)
+                p.drawRoundedRect(QRectF(spot),12 if i==0 else 9,12 if i==0 else 9)
+            if i==0:
+                self.draw_first(p,sign,title,when,tone,spot)
+                continue
+            top,middle = spot.y(),28
+            p.setPen(QPen(QColor(P["faint"]),1.4))                 # laiko juosta tarp piktogramų
+            p.drawLine(middle,(self.FIRST-5 if i==1 else top-6),middle,top+3)
+            symbol_icon(sign,P[tone]).paint(p,middle-8,top+6,16,16)
             room = p.fontMetrics().horizontalAdvance(when)+10
-            p.setPen(QColor(P["text" if first else "muted"]))
-            p.drawText(32,y,w-40,self.ROW-3,Qt.AlignRight|Qt.AlignVCenter,when)
+            p.setPen(QColor(P["muted"]))
+            p.drawText(48,top,w-56,spot.height(),Qt.AlignRight|Qt.AlignVCenter,when)
             p.setPen(QColor(P["text"]))
-            p.drawText(32,y,w-40-room,self.ROW-3,Qt.AlignLeft|Qt.AlignVCenter,
-                       p.fontMetrics().elidedText(title,Qt.ElideRight,w-40-room))
+            p.drawText(48,top,w-56-room,spot.height(),Qt.AlignLeft|Qt.AlignVCenter,
+                       p.fontMetrics().elidedText(title,Qt.ElideRight,w-56-room))
         p.end()
+
+    def draw_first(self, p, sign, title, when, tone, spot):
+        ring = QRectF(9,spot.center().y()-18,38,38)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(P["track"]),3.4))
+        p.drawEllipse(ring)
+        p.setPen(QPen(QColor(P[tone]),3.4,Qt.SolidLine,Qt.RoundCap))
+        p.drawArc(ring,90*16,round(360*16*max(.02,self.share)))
+        symbol_icon(sign,P[tone]).paint(p,19,round(ring.center().y())-9,18,18)
+        room = spot.width()-68
+        font = QFont(self.font())
+        font.setPixelSize(14)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(P["text"]))
+        p.drawText(58,spot.y()+7,room,21,Qt.AlignLeft|Qt.AlignVCenter,p.fontMetrics().elidedText(title,Qt.ElideRight,room))
+        font = QFont(DISPLAY)
+        font.setPixelSize(14)
+        p.setFont(font)
+        p.setPen(QColor(P[tone]))
+        p.drawText(58,spot.y()+28,room,20,Qt.AlignLeft|Qt.AlignVCenter,when)
+        p.setFont(self.font())
 
 
 class Dashboard(QWidget):
@@ -236,7 +270,7 @@ class Dashboard(QWidget):
             card = frame(band,"cell" if self.cards else "first",pad=(13,0,11,0),stretch=1,gap=3)
             explain(card.parentWidget(),lambda k=key:info.stat(app.ap,k))
             top = row(card,6)
-            Symbol(top,sign,tint,22)
+            Jewel(top,sign,tint)
             name = label(top,title,stretch=1)
             value = Number(card)
             cap = Elided(card)
@@ -390,10 +424,12 @@ class Dashboard(QWidget):
         self.events.put(M.event_cards(ap))
         tasks = sorted(((ts,k) for k,ts in ap.schedule.copy().items() if k==working or ts and k in enabled),
                        key=lambda t:(t[1]!=working,t))
-        rows = []
+        rows,share = [],1.0
         self.order = [key for _,key in tasks[:12]]
         for i,(ts,key) in enumerate(tasks[:12]):
             left = ts-now
+            if i==0 and key!=working:
+                share = min(1.0,max(0.0,math.ceil(left/60)/60))
             if key==working:
                 when = "vyksta"
             elif left<=30:
@@ -403,7 +439,7 @@ class Dashboard(QWidget):
             else:
                 when = time.strftime("%H:%M" if left<72000 else "%m-%d %H:%M",time.localtime(ts))
             rows.append((SIGNS.get(key,"sparkle"),M.MODULES[key][1],when,TONES[key]))
-        self.upcoming.show_rows(rows)
+        self.upcoming.show_rows(rows,share)
 
 
 class Grouped(QStyledItemDelegate):
