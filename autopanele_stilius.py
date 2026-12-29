@@ -88,6 +88,18 @@ def draw_icon(name, size, color):
     elif name == "grid":
         for x, y in ((3, 3), (13.5, 3), (3, 13.5), (13.5, 13.5)):
             rrect(x, y, x + 7.5, y + 7.5, 2.2)
+    elif name == "browser":
+        rrect(2, 4, 22, 20, 2.5)
+        line((3, 9), (21, 9))
+        dot(5.5, 6.5, .8)
+        dot(8.5, 6.5, .8)
+    elif name == "expand":
+        for x, y, a, b in ((3, 4, 1, 1), (21, 4, -1, 1), (3, 20, 1, -1), (21, 20, -1, -1)):
+            line((x+5*a, y), (x, y), (x, y+5*b))
+    elif name == "external":
+        line((11, 5), (4, 5), (4, 20), (19, 20), (19, 13))
+        line((13, 3), (21, 3), (21, 11))
+        line((21, 3), (10, 14))
     elif name == "chart":
         line((4, 20.5), (20, 20.5))
         for x, top in ((6, 12), (12, 5), (18, 9)):

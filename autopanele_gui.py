@@ -275,7 +275,7 @@ def notes_text(notes, limit=260):
 
 class App:
     """Lango logika, nepriklausanti nuo to, kaip langas nupieštas. Visa kita – autopanele_qt.App."""
-    PAGES = [("dashboard", "Pradžia", "grid"), ("stats", "Statistika", "chart"),
+    PAGES = [("dashboard", "Pradžia", "grid"), ("browser", "Naršyklė", "browser"), ("stats", "Statistika", "chart"),
              ("settings", "Nustatymai", "sliders"), ("log", "Žurnalas", "terminal")]
 
     # ----- moduliai -----
@@ -317,27 +317,15 @@ class App:
             self.give_back()
         elif ctl.takeover == "request":
             ctl.takeover = None
-            self.toast("Atšaukta – robotas dirba toliau")
+            ctl.external = False
+            self.toast("Kontrolės perėmimas atšauktas")
         else:
             ctl.takeover = "request"
-            self.toast("Nėra ryšio – žaidimas atsidarys, kai tik ryšys grįš" if ap.offline["since"] else
-                       "Robotas baigia veiksmą ir atidarys žaidimą naršyklėje…")
+            if ap.offline["since"]:
+                self.toast("Nėra ryšio – žaidimas atsidarys, kai tik ryšys grįš")
+            elif self.page!="browser":
+                self.toast("Robotas baigia veiksmą ir atidarys žaidimą naršyklėje…")
         self.refresh_status(reschedule=False)
-
-    def toggle_browser(self):
-        """Rodyti / slėpti roboto naršyklę. Pasirinkimas įsimenamas – kitą kartą paleidus bus taip pat."""
-        ap = self.ap
-        if ap is None or self.bot_done:
-            return
-        if ap.ctl.takeover:
-            self.toast("Kol valdai tu, naršyklė rodoma – grąžinus robotui ji vėl pasislėps", "warn")
-            return
-        if ap.ctl.headless is False and not ap.ctl.has_credentials:
-            self.toast("Be išsaugoto slaptažodžio naršyklės slėpti negalima", "warn")
-            return
-        self.gui["browser_hidden"] = not ap.ctl.headless
-        save_gui_settings(self.gui)
-        self.send("h")
 
     def give_back(self):
         ap = self.ap
@@ -376,7 +364,8 @@ class App:
             when = "dabar" if ts <= time.time() else time.strftime("%H:%M", time.localtime(ts))
             parts.append(f"Kitas: {M.MODULES.get(n, ('', n))[1]} – {when}")
         parts.append(f"Įjungta {len([n for n in enabled if n in ap.TASKS])} iš {len(ap.TASKS)} modulių")
-        parts.append("naršyklė paslėpta" if ctl.headless else "naršyklė matoma")
+        parts.append("atskiras langas" if not ctl.headless and ctl.can_takeover else
+                     "naršyklė programoje" if ap.bridge.mode != "off" else "naršyklė paslėpta")
         return "   ·   ".join(parts)
 
     # ----- langas ir piktograma -----
@@ -399,7 +388,7 @@ class App:
             return
         call = lambda f: (lambda icon, item: ui.put(("call", f)))
         paused = lambda item: bool(self.ap and self.ap.ctl.paused)
-        hidden = lambda item: bool(self.ap and self.ap.ctl.headless)
+        hidden = lambda item: not self.gui.get("browser_visible", True)
         taken = lambda item: bool(self.ap and self.ap.ctl.takeover)
 
         def page(k):
@@ -407,13 +396,14 @@ class App:
         menu = pystray.Menu(
             pystray.MenuItem("Rodyti langą", call(self.show), default=True),
             pystray.MenuItem("Pradžia", call(page("dashboard"))),
+            pystray.MenuItem("Naršyklė", call(page("browser"))),
             pystray.MenuItem("Statistika", call(page("stats"))),
             pystray.MenuItem("Nustatymai", call(page("settings"))),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Perimti kontrolę", call(self.toggle_takeover), checked=taken),
-            pystray.MenuItem("Pauzė", call(lambda: self.send("p")), checked=paused),
-            pystray.MenuItem("Patikrinti viską dabar", call(lambda: self.send("n"))),
-            pystray.MenuItem("Slėpti naršyklę", call(self.toggle_browser), checked=hidden),
+            pystray.MenuItem("Perimti kontrolę", call(self.toggle_takeover), checked=taken, enabled=lambda _:not self.bot_done),
+            pystray.MenuItem("Pauzė", call(lambda: self.send("p")), checked=paused, enabled=lambda _:not self.bot_done),
+            pystray.MenuItem("Patikrinti viską dabar", call(lambda: self.send("n")), enabled=lambda _:not self.bot_done),
+            pystray.MenuItem("Slėpti naršyklę", call(self.toggle_browser), checked=hidden, enabled=lambda _:not self.bot_done),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda item: f"Atnaujinti į v{self.update_info['version']}" if self.update_info
                              else "Atnaujinti", call(lambda: (self.show(), self.start_update())),
@@ -547,8 +537,8 @@ class App:
             ap.ctl.alert = lambda text: ui.put(("call", lambda: self.alert(text)))
             if FROZEN:
                 ensure_chromium()
-            # Naršyklė pagal nutylėjimą paslėpta (be lango); „Rodyti naršyklę“ įsimenama
-            if self.gui.get("browser_hidden", True) and "--headless" not in sys.argv:
+            # Peržiūrai programoje nereikia antro Windows lango.
+            if not self.gui.get("browser_external", False) and "--headless" not in sys.argv:
                 sys.argv.append("--headless")
             ap.main()
         except SystemExit as e:
@@ -559,6 +549,24 @@ class App:
             code = 1
             traceback.print_exc()
         ui.put(("bot_done", code))
+
+    def restart_bot(self):
+        """Paleisti visą programą iš naujo, kad neliktų senų gijų ir Playwright objektų."""
+        if not self.bot_done or self.quitting:
+            return
+        args = [sys.executable]
+        if not FROZEN:
+            args.append(str(Path(__file__).with_name("paleisti.py")))
+        args += ["--restart", *(s for s in sys.argv[1:] if s not in ("--headless","--tray","--paused"))]
+        if self.ap.ctl.paused:
+            args.append("--paused")
+        try:
+            self.save_window()
+            subprocess.Popen(args,env=upd._own_env(),creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        except OSError as e:
+            self.toast(f"Nepavyko paleisti iš naujo – {e}","warn")
+            return
+        self.exit_now()
 
     def listener_running(self):
         return any("command_listener" in t.name and t.is_alive() for t in threading.enumerate())
@@ -592,8 +600,8 @@ def main(app_class):
         except Exception:
             pass
     after_update = upd.AFTER_UPDATE_FLAG in sys.argv
-    if after_update:
-        sys.argv.remove(upd.AFTER_UPDATE_FLAG)
+    if after_update or "--restart" in sys.argv:
+        sys.argv.remove(upd.AFTER_UPDATE_FLAG if after_update else "--restart")
         for _ in range(90):   # senoji versija dar užsidaro – palaukiama
             if not already_running():
                 break
@@ -602,7 +610,8 @@ def main(app_class):
         else:
             message_box("Senoji versija vis dar veikia – uždaryk ją ir paleisk AutoPanele.exe dar kartą.")
             return
-        threading.Thread(target=upd.cleanup_after_update, daemon=True).start()
+        if after_update:
+            threading.Thread(target=upd.cleanup_after_update, daemon=True).start()
     elif already_running():
         message_box(f"{APP_NAME} jau veikia.\n\nJos piktograma – pranešimų srityje prie laikrodžio "
                     "(gali reikėti paspausti rodyklę ^).")

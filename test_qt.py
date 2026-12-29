@@ -1,11 +1,19 @@
 """Run with python test_qt.py. No bot, live settings, browser or network."""
+import os
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication, QWidget, QLineEdit
-import autopanele_qt as ui
+
+# Running this file alone should use the same isolation as patikros.py.
+if not os.environ.get("AUTOPANELE_DUOMENYS"):
+    _data = tempfile.TemporaryDirectory(prefix="autopanele-qt-",ignore_cleanup_errors=True)
+    os.environ["AUTOPANELE_DUOMENYS"] = _data.name
+
+import autopanele_qt as ui  # noqa: E402
 
 
 class WindowTest(unittest.TestCase):
@@ -87,6 +95,13 @@ class WindowTest(unittest.TestCase):
                 self.assertLessEqual(when.fontMetrics().horizontalAdvance(when.text()),when.width(),key)
             self.assertIn("1 234 pergalės",a.pages["dashboard"].tiles["dvikovos"].shown())
             self.assertNotIn("…",a.sub.shown())
+            page = a.pages["dashboard"]
+            times = {w.mapTo(page,QPoint(0,0)).x() for w in page.times.values()}
+            self.assertEqual(len(times),1)   # su nustatymų mygtuku ir be jo
+            for key,(_,_,_,cap,_) in page.cards.items():
+                self.assertNotIn("…",cap.shown(),key)
+            self.assertIn("XP",page.cards["level"][3].shown())
+            self.assertIn("14 d.",page.cards["dollars"][3].shown())
 
     def test_wide_window_shows_the_full_text(self):
         a,ap = self.app,self.app.ap
@@ -254,12 +269,20 @@ class WindowTest(unittest.TestCase):
         a.root.resize(1000,640)
 
     def test_feed_shows_whole_news_only(self):
+        self.app.navigate("dashboard")
+        self.paint()
         page = self.app.pages["dashboard"]
         with patch.object(page.feed,"rows",[]):
             self.app.append("[10:00:00] Atidaroma /duels.php\n[10:00:01] BP energija: 5\n[10:00:02] Butas: surinkta 500\n"
                             "[10:00:03] Arenos pergalė: taškai +5\n[10:00:04] Arenos pergalė: taškai +5\n")
             self.assertEqual(page.feed.rows,[("10:00","Arenos pergalė: taškai +5","gold",2),("10:00","Butas: surinkta 500","text",1)])
             self.assertLessEqual(len(page.feed.seen())*page.feed.ROW,page.feed.height())
+            page.feed.add("10:01","Surinkti dienos prizai ir grožio konkurso laimėjimai")
+            rows = list(page.feed.visible_rows())
+            self.assertEqual(len(rows[0][1]),2)
+            self.assertEqual(rows[1][0].top(),rows[0][0].bottom()+1)
+            self.assertLess(rows[-1][0].bottom(),page.feed.height())
+            self.paint()
 
     def test_signs_cover_every_module(self):
         from autopanele_qt_pages import SIGNS, TONES
@@ -332,7 +355,8 @@ class WindowTest(unittest.TestCase):
             a.navigate("dashboard")
             self.paint()
             up = a.pages["dashboard"].upcoming
-            self.assertEqual((up.rows[0][2],up.share),("po 30 min.",.5))
+            clock = time.strftime("%H:%M",time.localtime(ap.schedule["dvikovos"]))
+            self.assertEqual((up.rows[0][2],up.share),(clock+" · po 30 min.",.5))
             self.assertEqual(up.fitting_rows(),3)
             places = [up.place(i) for i in range(3)]
             self.assertFalse(any(x.intersects(y) for x,y in zip(places,places[1:])))
@@ -340,6 +364,88 @@ class WindowTest(unittest.TestCase):
         with patch.object(ap,"schedule",{"dvikovos":now+5*3600}):
             a.refresh_status()
             self.assertEqual(up.share,1.0)
+        a.refresh_status()
+
+    def test_timeline_respects_manual_control_and_pause(self):
+        a,ap = self.app,self.app.ap
+        a.navigate("dashboard")
+        page = a.pages["dashboard"]
+        up = page.upcoming
+        with patch.object(ap,"schedule",{"dvikovos":0,"butas":time.time()+900}), \
+                patch.object(ap.ctl,"status","vykdoma užduotis „butas“"):
+            a.refresh_status()
+            self.assertEqual((page.order[0],up.rows[0][2],up.marker),("butas","Vyksta dabar","play"))
+            self.assertEqual(up.about(0)["rows"][0][1],"Vyksta dabar")
+            self.assertIsNone(up.share)
+            self.paint()
+            for change,marker,text in ((patch.object(ap.ctl,"paused",True),"pause","Po pauzės"),
+                                       (patch.object(ap.ctl,"takeover","active"),"gamepad","Kai grąžinsi kontrolę")):
+                with change:
+                    a.refresh_status()
+                    self.assertEqual((up.marker,up.share),(marker,None))
+                    self.assertEqual([r[2] for r in up.rows],[text,""])
+                    self.assertEqual(up.about(1)["rows"][0][1],text)
+                    self.assertNotIn("dabar",up.accessibleDescription())
+                    self.paint()
+                    self.assertNotIn("…",page.tiles["dvikovos"].shown())
+            with patch.object(ap.ctl,"takeover","request"), patch.dict(ap.offline,since=time.time()):
+                a.refresh_status()
+                self.assertEqual(up.rows[0][2],"Laukiama ryšio")
+        a.refresh_status()
+        self.assertIsNone(up.marker)
+
+    def test_stopped_dashboard_clears_jobs_even_during_takeover(self):
+        from PySide6.QtWidgets import QPushButton
+        a,ap = self.app,self.app.ap
+        page = a.pages["dashboard"]
+        with patch.object(ap,"schedule",{"dvikovos":0,"augintiniai":time.time()+900}), \
+                patch.object(ap.ctl,"enabled",["dvikovos","augintiniai"]), \
+                patch.object(ap.ctl,"status","vykdoma užduotis „dvikovos“"):
+            a.navigate("dashboard")
+            self.paint()
+            self.assertTrue(page.rows["dvikovos"][0].glow)
+            self.assertTrue(page.times["augintiniai"].text())
+            self.assertTrue(page.upcoming.rows)
+            with patch.object(a,"bot_done",True), patch.object(ap.ctl,"takeover","request"):
+                a.refresh_status()
+                self.paint()
+                self.assertFalse(page.order or page.upcoming.rows or page.upcoming.marker)
+                self.assertEqual(page.upcoming.accessibleDescription(),"Robotas sustojo")
+                for key,run in page.run_buttons.items():
+                    state = "Sustojo" if key in ap.ctl.enabled else "Išjungtas"
+                    self.assertEqual(page.states[key],state)
+                    self.assertEqual(page.tiles[key].shown(),state)
+                    self.assertFalse(page.times[key].text() or page.rows[key][0].glow)
+                    self.assertFalse(run.isEnabled())
+                with patch.object(a,"run_module_now") as run:
+                    page.run_buttons["augintiniai"].click()
+                    run.assert_not_called()
+                row = page.rows["augintiniai"][0]
+                self.assertNotIn("foot",row.hover_facts())
+                gear = next(b for b in row.findChildren(QPushButton) if b.property("symbol")=="gear")
+                gear.click()
+                self.assertEqual(a.page,"settings")
+            a.navigate("dashboard")
+            self.assertTrue(page.upcoming.rows)
+            self.assertTrue(page.run_buttons["augintiniai"].isEnabled())
+        a.refresh_status()
+
+    def test_resource_gain_only_flashes_on_increase(self):
+        a,ap = self.app,self.app.ap
+        a.navigate("dashboard")
+        self.paint()
+        value = a.pages["dashboard"].cards["dollars"][1]
+        with patch.dict(ap.header,dollars=None), patch.dict(ui.MOTION,on=True):
+            a.refresh_status()
+            for raw,lit in (("9.99m",False),("10.01m",True),("9.98m",False)):
+                ap.header["dollars"] = raw
+                a.refresh_status()
+                self.assertEqual(value.glow>0,lit)
+                self.paint()
+            ui.MOTION["on"] = False
+            ap.header["dollars"] = "10.02m"
+            a.refresh_status()
+            self.assertEqual(value.glow,0)
         a.refresh_status()
 
     def test_jewels_are_drawn(self):
@@ -481,7 +587,7 @@ class WindowTest(unittest.TestCase):
         self.assertGreater(len(everything),80)
         seen = set()
         stats["days"][day(0)]["arena_wins"] = 58                 # the record chase is on screen too
-        with patch.object(a.ap,"stats",stats), patch.dict(a.ap.schedule,{"dvikovos":ui.time.time()+400,"butas":ui.time.time()+9000}):
+        with patch.object(a.ap,"stats",stats), patch.object(a.ap,"schedule",{"dvikovos":ui.time.time()+400,"butas":ui.time.time()+9000}):
             for page,view in (("dashboard",None),("stats",0),("stats",1),("stats",4),("settings",None),("log",None)):
                 a.navigate(page)
                 if view is not None:

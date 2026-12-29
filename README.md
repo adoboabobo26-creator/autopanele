@@ -12,6 +12,13 @@ SuperPanelės robotas – žaidžia už tave, kol esi užsiėmusi.
 
 Atnaujinimai ateina patys – programoje atsiras mygtukas **Atnaujinti**.
 
+## Naršyklė nuo v5.9
+
+- **Pradžia.** Robotui atliekant užduotį, apačioje dešinėje rodoma žaidimo peržiūra. Spustelėk vaizdą, kad jį padidintum. Mygtukas **Veikla** grąžina pranešimus.
+- **Naršyklė.** Gali stebėti žaidimą, slėpti vaizdą ir keisti peržiūros parinktis. **Visas ekranas** padidina vaizdą. Grįžk paspaudusi **Esc**.
+- **Perimti kontrolę.** Robotas sustoja ir atveria tau skirtą žaidimo kortelę. Paspausk **Grąžinti robotui**, kai baigsi. Po 20 min. neveiklumo valdymas grįžta automatiškai. Laiką gali pakeisti.
+- **Atskirame lange.** Jeigu žaisti programoje nepatogu, atverk atskirą „Chromium“ langą. Keičiant režimą žaidimas atveriamas iš naujo, todėl pirmiausia užbaik pradėtą veiksmą. Jei perėmus kontrolę nepavyksta gauti vaizdo, programa bando atverti atskirą langą pati.
+
 ## Kodas
 
 `.py` failai – programos kodas (`autopanele.py` – robotas, `renginiai/` – po failą kiekvienam renginiui, `autopanele_qt*.py` – langas, `test_*.py` – patikros).

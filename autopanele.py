@@ -69,6 +69,7 @@ load_local_env()
 import autopanele_apsauga as apsauga
 import autopanele_istorija as istorija
 import autopanele_moduliai as moduliai
+from autopanele_narsykle import BrowserBridge
 from autopanele_istorija import lt_plural
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
@@ -266,7 +267,7 @@ class TaskFeed:
 # ----------------------------------------------------------------------------
 # Nustatymai – keisk drąsiai
 # ----------------------------------------------------------------------------
-VERSION = "5.8"                  # didinti, kai siunčiama nauja versija
+VERSION = "5.9.1"                # didinti, kai siunčiama nauja versija
 
 BASE_URL = "https://v3.g.superpanele.draugas.lt"
 LOGIN_URL = "https://superpanele.draugas.lt/"   # čia jungiamasi prie paskyros
@@ -541,13 +542,26 @@ class Control:
     takeover_end = False  # „Grąžinti robotui“
     takeover_left = 0     # kiek sekundžių liko iki automatinio grąžinimo (neveiklumas)
     takeover_restore_headless = False
+    embedded = False       # Qt langas priima kadrus. Komandinė versija ir toliau atidaro atskirą langą.
+    external = False       # šį kartą žaidžiama atskirame lange
+    idle_minutes = 20
+    browser_thread = None
+    browser_note = ""
     can_takeover = False  # tik kai veikia tvarkaraštis (ne prisijungiant)
     run_all_later = False  # „n“ paspausta, kol žaidimas nepasiekiamas – viskas patikrinama, kai prisijungiama
     alert = None          # GUI: (tekstas) – Windows pranešimas prie laikrodžio
     ask_dialog = None     # GUI: (rūšis, tekstas, numatytas) -> True / False / tekstas – žaidėjos atsakymas
 
+    def clear_takeover(self):
+        if self.takeover_restore_headless:
+            self.headless = True
+        self.takeover_restore_headless = self.external = self.takeover_end = False
+        self.takeover_left = 0
+        self.takeover = None
+
 
 ctl = Control()
+bridge = BrowserBridge()
 
 schedule = {}   # užduotis -> kada kitą kartą (time.time())
 STARTED_AT = time.time()  # Drama Club: kiek valandų veikia ši sesija
@@ -738,7 +752,6 @@ def command_listener():
                 continue
             ctl.headless = not ctl.headless
             ctl.relaunch = True
-            ctl.paused = False
             log.info("Naršyklė bus paleista iš naujo %s.", "be lango" if ctl.headless else "su langu")
         elif cmd == "u":
             if not arg:
@@ -1052,29 +1065,74 @@ def beat():
     heartbeat["n"] += 1
 
 
+def preview_allowed(page):
+    """Prisijungimo langai ir kitos svetainės niekada nerodomi peržiūroje."""
+    return (ctl.can_takeover and not ctl.quit and not offline["since"] and
+            ctl.status not in ("jungiamasi", "tikrinamas prisijungimas") and on_game_site(page))
+
+
+def preview_poll():
+    # Playwright objektus gali liesti tik juos sukūrusi gija.
+    if (ctl.embedded and ctl.page is not None and ctl.takeover != "active"
+            and ctl.browser_thread == threading.get_ident()):
+        bridge.poll(ctl.page, allowed=preview_allowed)
+        return bridge.mode != "off"
+    return False
+
+
+def cancelled_window():
+    """Žaidėja spėjo atšaukti, kol atskirame lange dar tik jungėmės."""
+    if ctl.takeover_restore_headless and ctl.takeover is None:
+        ctl.clear_takeover()
+        return True
+    return False
+
+
 def nap(seconds):
     """Miegas, kuris paiso komandų. Pauzės laikas neskaičiuojamas."""
+    # Prisijungimas ir laukimo ciklas turi reaguoti į lango komandą net per pauzę.
+    # Pats tvarkaraštis per pauzę jokių užduočių nepaleidžia.
+    def suspended():
+        return ctl.paused and not (ctl.embedded and
+                                   (not ctl.can_takeover or ctl.status == "laukiama kito veiksmo"))
+
     remaining = seconds
     beat()
-    while remaining > 0 or ctl.paused:
+    while True:
         beat()
         if ctl.quit:
             raise QuitRequested
+        if cancelled_window():
+            raise RelaunchRequested
         if ctl.reset:
             ctl.reset = False
             raise ResetRequested
         if ctl.relaunch:
             ctl.relaunch = False
             raise RelaunchRequested
+        owner = ctl.page is not None and ctl.browser_thread == threading.get_ident()
+        if owner and ctl.page.is_closed():
+            raise closed_page_error(ctl.page)
         if ctl.takeover == "request" and ctl.can_takeover:
             raise TakeoverRequested
+        if remaining <= 0 and not suspended():
+            return
         if ctl.dump_html:
             ctl.dump_html = False
             path = save_debug_html(ctl.page, "rankinis")
             log.info("Puslapis išsaugotas: %s", path or "nėra ką saugoti (tarp darbų žaidimo puslapis uždarytas)")
         step = 0.25
-        time.sleep(step)
-        if not ctl.paused:
+        if preview_poll() or (owner and ctl.embedded and not ctl.headless):
+            # Miegant su time.sleep Playwright neperduotų naršyklės kadrų.
+            try:
+                ctl.page.wait_for_timeout(step * 1000)
+            except PlaywrightError:
+                if ctl.page.is_closed():
+                    raise closed_page_error(ctl.page)
+                time.sleep(step)
+        else:
+            time.sleep(step)
+        if not suspended():
             remaining -= step
 
 
@@ -2343,16 +2401,24 @@ def drop_stuck_page(page):
 
 
 def closed_page_error(page):
-    """
-    Naršyklės nebėra: ją sustabdė hang_watchdog (paleidžiama iš naujo), uždarė žaidėja (išeinama) arba ji dingo pati.
-    Paslėptos naršyklės žaidėja uždaryti negali, todėl ji visada paleidžiama iš naujo (2026-12-23: pritrūkus atminties
-    robotas tyliai sustojo).
-    """
+    """Atskiro lango uždarymas nėra komanda uždaryti ir pačią AutoPanelę."""
+    if ctl.quit:
+        return QuitRequested()
     if ctl.relaunch:
         return RelaunchRequested()
+    if ctl.takeover_restore_headless or (ctl.embedded and ctl.has_credentials and not ctl.headless):
+        return return_to_app("Atskiras langas uždarytas. Naršyklė grįžta į programą.")
     if page.is_closed() and not ctl.headless:
         return QuitRequested()
     return BrowserLost()
+
+
+def return_to_app(message):
+    ctl.clear_takeover()
+    ctl.headless = True
+    ctl.browser_note = message
+    log.info("%s", message)
+    return RelaunchRequested()
 
 
 def stuck_watchdog():
@@ -6778,6 +6844,7 @@ def guard_page(page):
     def guarded(call):
         def run(*args, **kwargs):
             beat()
+            preview_poll()
             try:
                 return call(*args, **kwargs)
             except PlaywrightError as e:
@@ -6795,6 +6862,7 @@ def guard_page(page):
     def waited(call):
         def run(*args, **kwargs):
             beat()   # žaidimų ciklai laukia taip, o ne per nap()
+            preview_poll()
             return call(*args, **kwargs)
         return run
 
@@ -6862,7 +6930,6 @@ def log_next():
 # ----------------------------------------------------------------------------
 # „Perimti kontrolę“: robotas sustoja, žaidėjai atidaromas žaidimas naršyklės lange
 # ----------------------------------------------------------------------------
-TAKEOVER_IDLE_MIN = 20   # po tiek minučių neveiklumo naršyklėje robotas tęsia pats
 
 # Kiekvienas pelės / klaviatūros judesys praneša robotui, kad žaidėja dar žaidžia (ne dažniau nei kas 5 s)
 ACTIVITY_JS = """(() => { if (window.__apHooked) return; window.__apHooked = true; let t = 0;
@@ -6888,19 +6955,21 @@ def user_dialog(d):
 
 
 def take_control(page):
-    """Atidaro žaidimą atskiroje kortelėje ir laukia, kol žaidėja ją uždarys, paspaus „Grąžinti robotui“
-    arba TAKEOVER_IDLE_MIN min. nieko nedarys. Tada robotas tęsia nuo ten, kur sustojo."""
-    if ctl.headless:  # be lango – pirma naršyklė paleidžiama su langu
+    """Žaidėjai skirta kortelė tame pačiame profilyje. Roboto kortelė įvesties negauna."""
+    bridge.close()
+    inside = ctl.embedded and ctl.headless and not ctl.external
+    if ctl.headless and not inside:
         ctl.takeover_restore_headless = True
         ctl.headless = False
         log.info("Perimama kontrolė – naršyklė paleidžiama su langu.")
         raise RelaunchRequested
     restore = ctl.takeover_restore_headless
-    ctl.takeover_restore_headless = False
+    ctl.external = not inside
     ctl.takeover, ctl.takeover_end = "active", False
     ctl.status = "valdai tu"
     context = page.context
     _activity["t"] = time.time()
+    handoff = False
 
     def touch(*_):
         _activity["t"] = time.time()
@@ -6920,9 +6989,9 @@ def take_control(page):
             p.on("dialog", user_dialog)
         touch()
 
-    context.on("page", on_page)
     reason = "grąžinta"
     try:
+        context.on("page", on_page)
         mine = context.new_page()
         on_page(mine)
         try:
@@ -6931,33 +7000,59 @@ def take_control(page):
             pass
         try:
             mine.bring_to_front()
-            cdp = context.new_cdp_session(mine)
-            win = cdp.send("Browser.getWindowForTarget")["windowId"]
-            cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"windowState": "normal"}})
-            cdp.detach()
+            if not inside:
+                cdp = context.new_cdp_session(mine)
+                win = cdp.send("Browser.getWindowForTarget")["windowId"]
+                cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"windowState": "normal"}})
+                cdp.detach()
         except Exception:
             pass
-        log.info("Kontrolė perimta – robotas sustojo. Kai baigsi, uždaryk kortelę arba spausk „Grąžinti robotui“; "
-                 "po %d min. neveiklumo robotas tęs pats.", TAKEOVER_IDLE_MIN)
+        log.info("Kontrolė perimta. Kai baigsi, spausk „Grąžinti robotui“. Po %d min. neveiklumo robotas tęs pats.",
+                 ctl.idle_minutes)
+        missing_since = None
         while True:
             if ctl.quit:
                 raise QuitRequested
             idle = time.time() - _activity["t"]
-            ctl.takeover_left = max(0, TAKEOVER_IDLE_MIN * 60 - idle)
+            ctl.takeover_left = max(0, ctl.idle_minutes * 60 - idle)
             if ctl.takeover_end:
                 break
-            if all(p.is_closed() for p in pages):
+            opened = [p for p in reversed(pages) if not p.is_closed()]
+            if not opened:
                 reason = "langas uždarytas"
                 break
-            if idle >= TAKEOVER_IDLE_MIN * 60:
-                reason = f"{TAKEOVER_IDLE_MIN} min. nieko nedaryta"
+            if idle >= ctl.idle_minutes * 60:
+                reason = f"{ctl.idle_minutes} min. nieko nedaryta"
                 break
+            if inside:
+                # Pagalbos ar reklamos kortelė neturi išstumti žaidimo.
+                target = next((p for p in opened if preview_allowed(p)),opened[0]) if len(opened)>1 else opened[0]
+                if bridge.poll(target, interactive=True, allowed=preview_allowed):
+                    touch()
+                _, frame, error, _ = bridge.snapshot()
+                if bridge.mode == "full" and not frame:
+                    missing_since = missing_since or time.monotonic()
+                    if time.monotonic() - missing_since > (3 if error else 12):
+                        ctl.browser_note = "Žaidimo vaizdo nėra. Atveriamas atskiras langas."
+                        ctl.external = True
+                else:
+                    missing_since = None
+                if ctl.external:
+                    handoff = True
+                    break
             mark_progress()  # kad sargas nepalaikytų roboto užstrigusiu
             try:
-                page.wait_for_timeout(1000)  # kol laukiama – apdorojami naršyklės įvykiai
+                page.wait_for_timeout(16 if inside and bridge.mode == "full" else 200)
             except PlaywrightError:
                 break  # visa naršyklė uždaryta
+    except PlaywrightError:
+        if ctl.quit:
+            raise QuitRequested
+        if restore:
+            raise return_to_app("Nepavyko atverti žaidimo lange. Naršyklė grįžta į programą.")
+        raise
     finally:
+        bridge.close()
         try:
             context.remove_listener("page", on_page)
         except Exception:
@@ -6968,12 +7063,23 @@ def take_control(page):
                     p.close()
             except Exception:
                 pass
-        ctl.takeover, ctl.takeover_end, ctl.takeover_left = None, False, 0
-    log.info("Robotas vėl dirba (%s).", reason)
-    if page.is_closed() or restore:
-        if restore:
-            ctl.headless = True
+        if handoff:
+            ctl.takeover, ctl.takeover_end, ctl.takeover_left = "request", False, 0
+        else:
+            ctl.clear_takeover()
+    if handoff:
+        # Tą patį profilį gali naudoti tik viena naršyklė. Tarp langų jokios roboto užduoties.
+        ctl.takeover_restore_headless = True
+        ctl.headless = False
         raise RelaunchRequested
+    log.info("Robotas vėl dirba (%s).", reason)
+    if restore:
+        raise RelaunchRequested
+    if page.is_closed():
+        if ctl.embedded and ctl.has_credentials and not ctl.headless:
+            raise closed_page_error(page)
+        raise RelaunchRequested
+    ctl.status = "laukiama kito veiksmo"
     refresh_header(page)
 
 
@@ -6999,12 +7105,22 @@ def park_page(page):
 
 def wait_until_next(page):
     ctl.status = "laukiama kito veiksmo"
-    if not ctl.run_all and not ctl.closing:
-        park_page(page)
+    watching = None
     while not ctl.run_all and not ctl.closing:
+        visible = ctl.embedded and bridge.mode != "off"
+        if watching != visible:
+            watching = visible
+            if not visible:
+                park_page(page)
+            elif page.url == "about:blank":
+                try:
+                    page.goto(BASE_URL + "/welcome.php", wait_until="domcontentloaded", timeout=10000)
+                except PlaywrightError:
+                    if page.is_closed():
+                        raise closed_page_error(page)
         check_new_day()
         enabled = [n for n in TASKS if n in ctl.enabled]
-        if enabled and min(schedule.get(n, 0) for n in enabled) <= time.time():
+        if not ctl.paused and enabled and min(schedule.get(n, 0) for n in enabled) <= time.time():
             return
         nap(1)
 
@@ -7051,6 +7167,14 @@ def run_scheduler(page, creds, once):
     ctl.can_takeover = True
     while True:
         try:
+            if ctl.takeover == "request":
+                take_control(page)
+                continue
+            if cancelled_window():
+                raise RelaunchRequested
+            if ctl.paused and not (ctl.run_all or ctl.closing):
+                wait_until_next(page)
+                continue
             if ctl.run_all:
                 ctl.run_all = False
                 for name in ctl.enabled:
@@ -7066,12 +7190,14 @@ def run_scheduler(page, creds, once):
                 due = [n for n in TASKS if n in ctl.enabled and schedule.get(n, 0) <= now]
             due.sort(key=lambda n: n not in BONUS_FIRST)   # priedai įjungiami prieš areną, ne po jos
             if due:
+                bridge.close()
                 ctl.status = "tikrinamas prisijungimas"
                 # po „sesija baigėsi“ – visada tikras prisijungimas
                 ensure_session(page, creds, ctl.headless, force=expired_streak > 0)
                 for name in due:
                     nap(0)  # tarp užduočių patikrinamos komandos
                     ctl.status = f"vykdoma užduotis „{name}“"
+                    preview_poll()
                     warnings_before = warn_counter.n
                     html_wanted = False
                     failed_here = False
@@ -7141,7 +7267,8 @@ def run_scheduler(page, creds, once):
                 log_next()
             wait_until_next(page)
         except TakeoverRequested:
-            take_control(page)
+            # Dar kartą patikriname prašymą: perimti galima ir vos grąžinus kontrolę.
+            continue
         except ResetRequested:
             ctl.run_all = True
         except SessionExpired as e:
@@ -7162,6 +7289,8 @@ def wait_to_relaunch():
         beat()
         if ctl.quit or ctl.closing:
             raise QuitRequested
+        if cancelled_window():
+            return
         time.sleep(0.25)
 
 
@@ -7169,6 +7298,7 @@ def main():
     global BASE_URL, LOGIN_URL
     ap = argparse.ArgumentParser(description="AutoPanelė – superpanelės robotas")
     ap.add_argument("--headless", action="store_true", help="veikti be naršyklės lango (vėliau keičiama komanda h)")
+    ap.add_argument("--paused", action="store_true", help="pradėti pristabdžius užduotis")
     ap.add_argument("--once", action="store_true", help="vieną kartą patikrinti visas užduotis ir baigti")
     ap.add_argument("--tasks", default=None,
                     help=f"per kablelį, iš: {', '.join(TASKS)} (pagal nutylėjimą – paskutinį kartą įjungtos)")
@@ -7205,6 +7335,8 @@ def main():
     remember_old_duels()
     creds = load_credentials() or ask_credentials()
     ctl.enabled = names
+    if args.paused:
+        ctl.paused = True
     ctl.headless = args.headless and bool(creds)
     if args.headless and not creds:
         log.info("Prisijungimo duomenys neišsaugoti – naršyklė rodoma, kad galėtum prisijungti.")
@@ -7215,6 +7347,9 @@ def main():
 
     try:
         while True:  # komanda h paleidžia naršyklę iš naujo
+            if ctl.quit:
+                raise QuitRequested
+            cancelled_window()
             ctl.can_takeover = False
             launched = time.monotonic()
             try:
@@ -7222,9 +7357,12 @@ def main():
                 with sync_playwright() as pw:
                     browser, page = launch_browser(pw, args.profile, ctl.headless)
                     ctl.page = page
+                    ctl.browser_thread = threading.get_ident()
                     wait = False
                     try:
                         ctl.status = "jungiamasi"
+                        if cancelled_window():
+                            raise RelaunchRequested
                         ensure_session(page, creds, ctl.headless, first=first_start)
                         if first_start:
                             first_start = False
@@ -7254,6 +7392,9 @@ def main():
                         ctl.relaunch = False  # ir taip paleidžiama iš naujo – antras kartas nereikalingas
                         log.info("Naršyklė paleidžiama iš naujo %s.", "be lango" if ctl.headless else "su langu")
                     finally:
+                        ctl.can_takeover = False
+                        ctl.page = ctl.browser_thread = None
+                        bridge.close()
                         try:
                             browser.close()
                         except Exception:
@@ -7263,6 +7404,9 @@ def main():
                 broken = isinstance(e, (PlaywrightError, OSError)) or any(t in str(e) for t in LOST_ERRORS)
                 if first_start or not broken:
                     raise
+                if ctl.takeover_restore_headless:
+                    return_to_app("Nepavyko paleisti atskiro lango. Naršyklė grįžta į programą.")
+                    continue
                 log.warning("Naršyklė nepasileidžia: %s – bandoma vėl po %d s.", short_error(e), RELAUNCH_WAIT_SEC)
                 wait = True
             if wait:
@@ -7275,6 +7419,7 @@ def main():
         raise
     finally:
         ctl.done = True
+        ctl.clear_takeover()
         if _drama_task_feed is not None:
             try:
                 _drama_task_feed.flush(timeout=5)

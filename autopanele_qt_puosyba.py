@@ -1,7 +1,8 @@
 """Lango puošyba: herojė su būseną rodančia akimi ir briaunuotos brangenybės prie turto skaičių."""
 import math
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF, QRadialGradient
+import random
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient
 from PySide6.QtWidgets import QWidget
 from autopanele_logo import EYE_AT, HERO_BOX, heroine
 from autopanele_qt_ui import DISPLAY, MOTION, P, box, label, pixmap, repeat
@@ -13,6 +14,53 @@ GLOW = QRect(0,round(EYE_AT[1]*TALL)-38,SIDE,76)                  # tik šią ju
 # Būsena -> akies spalva ir šviesumas. Raudona – robotas dirba, užgesusi – kažkas negerai.
 EYES = {"ok": (None,1.0,"#ff2f2f"), "gold": ((255,176,64),.8,"#ffb040"), "sky": ((70,170,255),1.0,"#46aaff"),
         "warn": ((150,60,60),.12,None)}
+
+
+def eyelid(p, closed):
+    """Judantis viršutinis vokas pagal logo.png kontūrus. Vyzdys lieka vietoje."""
+    p.save()
+    p.scale(SIDE/(HERO_BOX[2]-HERO_BOX[0]), TALL/(HERO_BOX[3]-HERO_BOX[1]))
+    p.translate(-HERO_BOX[0],-HERO_BOX[1])
+    p.setOpacity(min(1.0,closed*5))
+    line = QPainterPath(QPointF(1152,846))
+    line.cubicTo(1195,765+92*closed,1304,724+134*closed,1352,787)
+    lid = QPainterPath(line)
+    lid.lineTo(1287,714)
+    lid.cubicTo(1244,731,1164,765,1152,846)
+    skin = QLinearGradient(1155,844,1333,765)
+    for stop,color in ((0,"#eda187"),(.45,"#f7b99b"),(.82,"#c57971"),(1,"#65273a")):
+        skin.setColorAt(stop,QColor(color))
+    p.fillPath(lid,skin)
+    lashes = QColor("#290d22")
+    edge = QPainterPath(line)
+    edge.cubicTo(1304,698+134*closed,1195,751+92*closed,1150,848)
+    p.fillPath(edge,lashes)
+    for t in (.56,.64,.72,.80,.88):
+        x,y = line.pointAtPercent(t).toTuple()
+        tip = QPainterPath(QPointF(x-5,y))
+        tip.quadTo(x+8,y+28*closed-17,x+8+15*closed,y+51*closed-29)
+        tip.quadTo(x+12,y+26*closed-14,x+7,y)
+        p.fillPath(tip,lashes)
+    p.restore()
+
+
+def glint(p, x, y, size):
+    """Trumpas šviesos blyksnis ant metalo ir akies atspindžio."""
+    if size<=0:
+        return
+    p.save()
+    p.translate(x,y)
+    p.scale(size,size)
+    halo = QRadialGradient(0,0,1.6)
+    halo.setColorAt(0,QColor(255,215,132,195))
+    halo.setColorAt(1,QColor(255,191,96,0))
+    p.setBrush(halo)
+    p.drawEllipse(QPointF(0,0),1.6,1.6)
+    star = QPainterPath(QPointF(0,-1))
+    for dx,dy in ((.8,0),(0,1),(-.8,0),(0,-1)):
+        star.quadTo(0,0,dx,dy)
+    p.fillPath(star,QColor("#fffbe9"))
+    p.restore()
 
 
 class Heroine(QWidget):
@@ -27,6 +75,43 @@ class Heroine(QWidget):
         label(words,name,"brand").setAlignment(Qt.AlignCenter)
         self.pill = label(words,"","pill")
         self.pill.setAlignment(Qt.AlignCenter)
+        self.next_blink = QTimer(self)
+        self.next_blink.setSingleShot(True)
+        self.blink = QVariantAnimation(self)
+        self.blink.setDuration(235)
+        self.blink.setKeyValues([(0.,0.),(.30,1.),(.40,1.),(.8,.12),(1.,0.)])
+        self.next_blink.timeout.connect(self.blink.start)
+        self.sparkle = QVariantAnimation(self)
+        self.sparkle.setDuration(980)
+        self.sparkle.setKeyValues([(0.,0.),(1.,1.)])
+        for motion in (self.blink,self.sparkle):
+            motion.valueChanged.connect(lambda _: self.update(QRect(44,61,115,64)))
+            motion.finished.connect(self.schedule_blink)
+
+    def can_move(self):
+        return MOTION["on"] and self.mood=="ok" and self.isVisible() and not self.window().isMinimized()
+
+    def schedule_blink(self):
+        if not self.can_move():
+            self.next_blink.stop()
+            for motion in (self.blink,self.sparkle):
+                motion.stop()
+                motion.setCurrentTime(0)
+        elif not self.next_blink.isActive() and all(a.state()==a.State.Stopped for a in (self.blink,self.sparkle)):
+            self.next_blink.start(random.randint(6500,13500))
+
+    def celebrate(self):
+        if self.can_move():
+            self.next_blink.stop()
+            self.sparkle.start()
+
+    def hideEvent(self, event):
+        self.show_state(self.mood,False)
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.schedule_blink()
 
     def show_state(self, mood, working):
         """mood – būsenos spalvos pavadinimas (ok, gold, sky, warn); working – ar robotas dabar ką nors daro."""
@@ -34,7 +119,8 @@ class Heroine(QWidget):
         if mood!=self.mood:
             self.mood = mood
             self.update()
-        moving = working and MOTION["on"]
+        self.schedule_blink()
+        moving = working and self.can_move()
         if moving==(self.pulse is not None):
             return
         if self.pulse:
@@ -78,6 +164,8 @@ class Heroine(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
         p.drawPixmap(0,0,self.picture())
+        if self.blink.currentValue():
+            eyelid(p,self.blink.currentValue())
         tone = EYES[self.mood][2]
         if tone:
             eye,level = QPointF(EYE_AT[0]*SIDE,EYE_AT[1]*TALL),self.level
@@ -98,6 +186,10 @@ class Heroine(QWidget):
                 ray.setColorAt(at,shade)
             p.setBrush(ray)
             p.drawRoundedRect(QRectF(eye.x()-wide,eye.y()-.9,2*wide,1.8),.9,.9)
+        t = self.sparkle.currentValue()
+        if 0<t<1:
+            glint(p,66,79,10*math.sin(math.pi*min(1,t/.65)))
+            glint(p,138,108,8*math.sin(math.pi*max(0,(t-.3)/.7)))
         p.end()
 
 

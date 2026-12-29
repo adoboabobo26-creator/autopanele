@@ -8,6 +8,7 @@ import traceback
 from datetime import date, timedelta
 from PySide6.QtCore import Qt, QTimer, QByteArray
 from PySide6.QtGui import QIcon, QTextCursor, QTextCharFormat, QTextFormat, QColor
+from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import (QApplication, QWidget, QStackedWidget, QLineEdit,
                                QMessageBox, QInputDialog, QSizePolicy)
 import autopanele_gui as G
@@ -19,6 +20,7 @@ from autopanele_qt_ui import (P, MOTION, THEMES, theme, box, frame, row, label, 
                               explain_text)
 from autopanele_qt_puosyba import EYE_AT, FACETS, SIDE, TALL, Heroine, draw_jewel  # noqa: F401 (matmenys – ir patikroms)
 from autopanele_qt_pages import Dashboard, Settings, Stats, Log, saving, greeting, brief, solid
+from autopanele_qt_narsykle import BrowserPage, MiniPreview, IDLE
 
 TONE = QTextFormat.UserProperty   # žurnalo teksto spalvos pavadinimas – pakeitus temą perdažoma pagal jį
 
@@ -64,7 +66,8 @@ class Window(QWidget):
 
 class App(G.App):
     titles = {"dashboard":"Veikla ir artimiausi darbai","stats":"Uždarbis, pergalės ir dienos rekordai",
-              "settings":"Pakeitimai įsigalioja iš karto","log":"Roboto pranešimai ir komandos"}
+              "settings":"Pakeitimai įsigalioja iš karto","log":"Roboto pranešimai ir komandos",
+              "browser":"Stebėk robotą arba perimk žaidimą"}
 
     def __init__(self,test=False):
         self.test = test
@@ -78,6 +81,13 @@ class App(G.App):
         self.ap = ap
         ap.ctl.ask_dialog = self.ask_dialog
         self.gui = {} if test else G.load_gui_settings()
+        self.focus_mode = False
+        ap.ctl.embedded = True
+        ap.ctl.idle_minutes = self.gui.get("idle_minutes",20)
+        if ap.ctl.idle_minutes not in IDLE:
+            ap.ctl.idle_minutes = 20
+        # Ankstesnė „Slėpti“ komanda slėpė atskirą langą. Nauja peržiūra valdoma nepriklausomai.
+        self.gui.setdefault("browser_visible",True)
         self.page = self.tray = self.update_info = self.update_dismissed = None
         self.quitting = self.updating = self.bot_done = self.just_updated = False
         self.history,self.hist_pos = [],0
@@ -111,9 +121,13 @@ class App(G.App):
             timer.start(ms)
             self.timers.append(timer)
 
+    def make_preview(self):
+        return MiniPreview(self)
+
     def build(self):
         outer = box(self.root,True,0)
         whole = frame(outer,"side",0,gap=0)
+        self.side = whole.parentWidget()
         whole.parentWidget().setFixedWidth(216)
         self.portrait = Heroine(whole,G.APP_NAME)
         self.pill = self.portrait.pill
@@ -130,24 +144,28 @@ class App(G.App):
         self.browser_btn = button(side,"",self.toggle_browser,"nav","eye")
         leave = button(side,"  Išeiti",self.request_quit,"nav","power")
         explain_text(self.theme_btn,"Spalvos","Perjungia šviesią ir tamsią temą")
-        explain_text(self.browser_btn,"Žaidimo naršyklė","Robotas žaidžia atskirame naršyklės lange. Čia jį gali parodyti arba paslėpti")
+        explain_text(self.browser_btn,"Žaidimo naršyklė","Atverk žaidimo vaizdą arba paslėpk jį. Perėmusi kontrolę galėsi žaisti pati")
         explain_text(leave,"Išeiti","Visiškai išjungia robotą. Lango kryžiukas jį tik paslepia prie laikrodžio, o darbas tęsiasi")
         main = box(gap=0)
         outer.addLayout(main,1)
         area = box(pad=(21,17,13,10),gap=13)
         main.addLayout(area,1)
-        head = row(area)
+        self.top = QWidget()
+        area.addWidget(self.top)
+        head = box(self.top,True,8)
         titles = box(gap=3)
         head.addLayout(titles,1)
         self.title = label(titles,"","title")
         self.sub = Elided(titles)
         self.pause = button(head," Pauzė",lambda:self.send("p"),symbol="pause")
-        every = button(head," Patikrinti viską",lambda:self.send("n"),symbol="bolt")
-        self.take = button(head," Perimti kontrolę",self.toggle_takeover,"primary","gamepad")
+        self.every = button(head," Patikrinti viską",lambda:self.send("n"),symbol="bolt")
+        self.take = button(head," Perimti kontrolę",lambda: self.restart_bot() if self.bot_done else self.toggle_takeover(),
+                           "primary","gamepad")
         explain(self.pill,lambda:info.robot(self.ap,self.bot_state()[0],self.bot_state()[2]))
         explain_text(self.pause,"Pauzė","Robotas sustoja ir laukia, kol paspausi „Tęsti“")
-        explain_text(every,"Patikrinti viską","Iš karto paleidžia visus įjungtus modulius, nelaukiant jų laiko")
-        explain_text(self.take,"Perimti kontrolę","Robotas sustoja ir atidaro žaidimą, kad galėtum žaisti. Grąžinus kontrolę darbas tęsiamas")
+        explain_text(self.every,"Patikrinti viską","Iš karto paleidžia visus įjungtus modulius, nelaukiant jų laiko")
+        explain(self.take,lambda: {"title":"Paleisti iš naujo","sub":"Iš naujo atvers programą ir prisijungs prie žaidimo."}
+                if self.bot_done else {"title":"Perimti kontrolę","sub":"Robotas sustoja ir atidaro žaidimą, kad galėtum žaisti. Grąžinus kontrolę darbas tęsiamas"},500)
         self.banner = label(area,wrap=True)
         self.banner.hide()
         update = frame(area,pad=10)
@@ -160,18 +178,26 @@ class App(G.App):
         self.upd_text = label(update,wrap=True)
         self.stack = QStackedWidget()
         area.addWidget(self.stack,1)
-        self.pages = {"dashboard":Dashboard(self),"stats":Stats(self),"settings":Settings(self),"log":Log(self)}
+        self.pages = {"dashboard":Dashboard(self),"browser":BrowserPage(self),"stats":Stats(self),
+                      "settings":Settings(self),"log":Log(self)}
         for w in self.pages.values():
             self.stack.addWidget(w)
-        foot = row(main,0)
+        self.bottom = QWidget()
+        main.addWidget(self.bottom)
+        foot = box(self.bottom,True,0)
         self.status = label(foot,"","status",1)
         label(foot,"v"+str(self.ap.VERSION),"status")
         self.notice = QTimer(self.root)
         self.notice.setSingleShot(True)
         self.toaster = Toast(self.root)
         self.notice.timeout.connect(self.toaster.leave)
+        self.escape = QShortcut("Escape",self.root)
+        self.escape.activated.connect(lambda: self.focus_mode and self.toggle_focus())
+        self.escape.setEnabled(False)
 
     def navigate(self,key,focus=None):
+        if self.focus_mode and key!="browser":
+            self.toggle_focus()
         self.page = self.gui["page"] = key
         self.title.setText(self.nav[key].text().strip())
         self.sub.setText(self.titles[key])
@@ -210,6 +236,7 @@ class App(G.App):
             return
         if self.last_level and level>self.last_level:
             self.toast(f"Sveikiname! Pasiektas {level} lygis","gold")
+            self.portrait.celebrate()
             if MOTION["on"]:
                 Celebration(self.root)
         self.last_level = level
@@ -244,6 +271,7 @@ class App(G.App):
         if not fresh or not self.awake():
             return
         self.party.update(fresh)
+        self.portrait.celebrate()
         self.toast(now[fresh[0]] if len(fresh)==1 else f"{now[fresh[0]]} Ir dar {len(fresh)-1}","gold")
         if MOTION["on"] and self.party_day!=today:
             self.party_day = today
@@ -314,9 +342,78 @@ class App(G.App):
             super().set_autostart(on)
         self.refresh_status()
 
+    def toggle_focus(self):
+        if self.page!="browser":
+            return
+        self.focus_mode = not self.focus_mode
+        for w in (self.side,self.top,self.bottom):
+            w.setVisible(not self.focus_mode)
+        self.escape.setEnabled(self.focus_mode)
+        if self.focus_mode:
+            self.before_focus = self.root.windowState()
+            self.root.showFullScreen()
+        else:
+            self.root.setWindowState(self.before_focus)
+        self.refresh_status()
+
+    def toggle_takeover(self):
+        ctl = self.ap.ctl
+        if not ctl.takeover and not self.bot_done:
+            ctl.external = self.gui.get("play_external",False) or (ctl.can_takeover and not ctl.headless)
+            if ctl.external and self.focus_mode:
+                self.toggle_focus()
+            if not ctl.external and self.gui.get("auto_open",True):
+                if not self.test:
+                    self.show()
+                self.navigate("browser")
+        super().toggle_takeover()
+
     def toggle_browser(self):
-        if not self.test:
-            super().toggle_browser()
+        ctl = self.ap.ctl
+        if ctl.takeover:
+            self.show()
+            self.navigate("browser")
+            return
+        if self.bot_done:
+            return
+        if self.focus_mode:
+            self.toggle_focus()
+        show = not self.gui["browser_visible"]
+        if not show and ctl.can_takeover and not ctl.headless:
+            if not ctl.has_credentials:
+                self.toast("Be išsaugoto slaptažodžio naršyklės slėpti negalima","warn")
+                return
+            self.gui["browser_external"] = False
+            self.send("h")
+        self.gui["browser_visible"] = show
+        if show:
+            if not self.test and not self.awake():
+                self.show()
+            self.navigate("browser")
+        self.save_window()
+        self.refresh_status()
+
+    def external_browser(self):
+        ctl = self.ap.ctl
+        if not ctl.can_takeover or self.bot_done or ctl.relaunch:
+            return
+        if not ctl.headless and not ctl.has_credentials:
+            self.toast("Be išsaugoto slaptažodžio naršyklės slėpti negalima","warn")
+            return
+        if ctl.takeover=="active" and QMessageBox.question(self.root,"Atskirame lange",
+                "Žaidimas bus atvertas iš naujo. Neišsaugoti pakeitimai gali dingti. Tęsti?",
+                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+            return
+        if self.focus_mode:
+            self.toggle_focus()
+        if ctl.takeover=="active":
+            ctl.external = True
+            self.toast("Žaidimas bus atvertas iš naujo atskirame lange")
+        elif not ctl.takeover:
+            self.gui.update(browser_external=ctl.headless,browser_visible=True)
+            self.save_window()
+            self.send("h")
+        self.refresh_status()
 
     def check_updates(self,manual=False):
         if not self.test:
@@ -342,8 +439,8 @@ class App(G.App):
             check(w,key in self.cfg["enabled"])
         for pid,w in self.presets:
             check(w,pid==current)
-        active = ctl.takeover=="active"
-        requested = ctl.takeover=="request"
+        active = not self.bot_done and ctl.takeover=="active"
+        requested = not self.bot_done and ctl.takeover=="request"
         state,tone,why = self.bot_state()
         self.pill.setText(state)
         self.pill.setToolTip(why)
@@ -353,11 +450,17 @@ class App(G.App):
         self.root.setWindowTitle(f"{G.APP_NAME} v{ap.VERSION} · Qt"+(" – "+state if active or ctl.paused else ""))
         self.lady.setText("  ♥  "+str(ap.state.get("lady_name") or "") if ap.state.get("lady_name") else "")
         self.pause.setText(" Tęsti" if ctl.paused else " Pauzė")
+        self.pause.setVisible(not active and not self.bot_done)
+        self.every.setVisible(not active and not self.bot_done)
+        self.browser_btn.setVisible(not self.bot_done)
+        self.pages["settings"].browser.setVisible(not self.bot_done)
         self.set_symbol(self.pause,"play" if ctl.paused else "pause")
-        self.take.setText(" Grąžinti robotui" if active else " Atšaukti" if requested else " Perimti kontrolę")
-        self.set_symbol(self.take,"hand_back" if active else "close" if requested else "gamepad")
+        self.take.setText(" Paleisti iš naujo" if self.bot_done else " Grąžinti robotui" if active else
+                          " Atšaukti" if requested else " Perimti kontrolę")
+        self.set_symbol(self.take,"play" if self.bot_done else "hand_back" if active else "close" if requested else "gamepad")
         self.set_symbol(self.theme_btn,"sun" if self.gui["theme"]=="dark" else "moon")
-        self.set_symbol(self.browser_btn,"eye" if ctl.headless else "eye_off")
+        visible = self.gui["browser_visible"]
+        self.set_symbol(self.browser_btn,"browser" if ctl.takeover else "eye_off" if visible else "eye")
         self.portrait.show_state(tone,tone=="ok" and "vykdoma" in str(ctl.status) and self.awake())
         if self.page=="dashboard":
             hello,facts = greeting(ap)
@@ -366,13 +469,26 @@ class App(G.App):
         self.celebrate_level()
         self.celebrate_records()
         self.look_around()
-        self.banner.setVisible(bool(ctl.takeover))
-        self.banner.setText("Tu valdai žaidimą. Baigusi spausk „Grąžinti robotui“." if active else
+        self.banner.setVisible((active or requested) and not self.focus_mode and not (self.page=="browser" and active))
+        self.banner.setText(f"Tu valdai žaidimą. Robotas grįš po {ctl.idle_minutes} min. neveiklumo." if active else
                             "Nėra ryšio – žaidimas atsidarys, kai tik ryšys grįš" if ap.offline["since"] else
                             "Robotas baigia veiksmą ir atidarys žaidimą…")
         self.theme_btn.setText("  Šviesi tema" if self.gui["theme"]=="dark" else "  Tamsi tema")
-        self.browser_btn.setText("  Rodyti naršyklę" if ctl.headless else "  Slėpti naršyklę")
-        text = self.status_text(ap) if not self.bot_done else "Robotas sustojo. Uždaryk langą, kad išeitum."
+        self.browser_btn.setText("  Į naršyklę" if ctl.takeover else "  Slėpti naršyklę" if visible else "  Rodyti naršyklę")
+        if ctl.browser_note and not self.bot_done:
+            if ctl.headless and self.gui.get("browser_external"):
+                self.gui["browser_external"] = False
+                self.save_window()
+            self.toast(ctl.browser_note,"warn")
+            ctl.browser_note = ""
+        if self.page=="browser":
+            if active:
+                mins,secs = divmod(int(ctl.takeover_left or ctl.idle_minutes*60),60)
+                self.sub.setText(f"Grąžinimas po neveiklumo · {mins}:{secs:02d}")
+            else:
+                self.sub.setText(self.titles["browser"])
+        self.pages["browser"].sync()
+        text = self.status_text(ap) if not self.bot_done else "Robotas sustojo. Spausk „Paleisti iš naujo“, kad vėl prisijungtum."
         if state=="Veikia" and saving(ap):
             text = saving(ap)+"   ·   "+text
         self.status.setText(text)
@@ -406,6 +522,13 @@ class App(G.App):
             bar.setValue(bar.maximum())
 
     def pump(self):
+        browser = self.pages["browser"]
+        if self.page in ("dashboard","browser"):
+            browser.sync(frame_only=True)
+        # Žaidžiant vaizdas tikrinamas dažniau, kad mažiau vėluotų. Kitu metu kompiuteris neapkraunamas.
+        pace = 15 if browser.view.playing else 40
+        if self.timers[0].interval()!=pace:
+            self.timers[0].setInterval(pace)
         for _ in range(500):
             try:
                 kind,data = G.ui.get_nowait()
@@ -465,7 +588,8 @@ class App(G.App):
         if not self.test:
             if self.seen:
                 self.gui["seen"] = self.seen
-            self.gui["qt_geometry"] = bytes(self.root.saveGeometry().toHex()).decode()
+            if not self.focus_mode:
+                self.gui["qt_geometry"] = bytes(self.root.saveGeometry().toHex()).decode()
             G.save_gui_settings(self.gui)
 
     def show(self):
@@ -476,6 +600,8 @@ class App(G.App):
         self.root.activateWindow()
 
     def hide(self):
+        if self.focus_mode:
+            self.toggle_focus()
         self.save_window()
         if self.test or self.bot_done:
             self.exit_now()
@@ -496,6 +622,12 @@ class App(G.App):
 
     def on_bot_done(self,code):
         self.bot_done = True
+        self.ap.ctl.clear_takeover()
+        self.ap.ctl.can_takeover = False
+        self.ap.ctl.browser_note = ""
+        self.ap.bridge.request("off")
+        self.entry.setEnabled(False)
+        self.toaster.hide()
         self.inp.feed(None)
         if code==0 and self.ap.ctl.quit:
             self.exit_now()

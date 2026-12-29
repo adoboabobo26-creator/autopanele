@@ -1,9 +1,6 @@
-Soliteris žaidžiamas protingiau: robotas įsimena matytas kortas, žino, kokios dar liko kaladėje, ir smaragdų nebeleidžia, kai dovanų pasiekti nebeįmanoma.
-Pradžios lange – vykstančių renginių lentos: matai soliterio kortas, atidarytus langelius, kiek surinkta ir kiek liko laiko.
-Teleportacijos ir mados žurnalo bandymai nebeprarandami: robotas grįžta prieš jiems prisipildant ir dar kartą prieš pat zonos pabaigą.
-Mados žurnale langeliai renkami tiksliau, o mados mašina nebeleidžia arenos energijos, kai laimėti mažai vilties.
-Ramesnis ir aiškesnis langas: nustatymai išdėstyti per visą plotį, veiklos sąraše – tik tai, kas svarbu.
-Trumpam dingus internetui robotas vėl prisijungia per kelias sekundes, o paleistas be ryšio nebeišsijungia – laukia, kol ryšys grįš.
-Dienos užduotys nebepraleidžiamos: nuotrauka ir įvaizdžio pakeitimas nebeužstringa, o nepavykusi užduotis tą pačią dieną bandoma dar kartą.
-Augintiniai nebeišleidžia visų dolerių: nustatymuose gali pasirinkti, kiek jų visada palikti.
-Nauja išvaizda: tavo herojė matoma visuose puslapiuose, o jos robotiška akis rodo, ką robotas veikia – raudona – dirba, geltona – pauzė, mėlyna – žaidi tu, užgesusi – kažkas negerai.
+„Naršyklė“ – stebėk žaidimą programoje, perimk kontrolę ir žaisk visame ekrane arba atskirame lange.
+Pradžios lange matysi, kaip robotas atlieka užduotis. Peržiūrą gali paslėpti, o parinktyse – keisti automatinio grąžinimo laiką.
+Aiškesnė darbų eilė per pauzę ir žaidžiant pačiai, sulygiuoti laikai ir paryškintas dabartinis darbas.
+Padidėjus ištekliams skaičiai trumpam sušvinta, o herojė mirksi ir džiaugiasi tavo pasiekimais.
+Jei robotas sustotų, jį gali vėl įjungti mygtuku „Paleisti iš naujo“.
+Uždarius atskirą naršyklės langą dar jungiantis, robotas grįžta į programą. Nutraukus perėmimą nebelieka užstrigusio mygtuko „Atšaukti“.

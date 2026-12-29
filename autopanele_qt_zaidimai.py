@@ -2,7 +2,7 @@
 import re
 import time
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QAbstractButton, QGridLayout, QSizePolicy, QWidget
 import autopanele_info as info
 from autopanele_qt_ui import DISPLAY, P, IGNORE, HOVER, explain, icon, mix
@@ -234,19 +234,43 @@ class Feed(QWidget):
             self.setAccessibleDescription("; ".join(f"{a} {t}" for a,t,*_ in self.rows[:8]))
             self.update()
 
+    def line_font(self):
+        font = QFont(self.font())
+        font.setPixelSize(12)
+        return font
+
+    def visible_rows(self):
+        """Naujausiam įrašui skiriamos iki dviejų eilučių. Piešimas ir užvedimas naudoja tas pačias ribas."""
+        fm = QFontMetrics(self.line_font())
+        y = 0
+        for at,text,tone,times in self.rows:
+            if y+self.ROW>self.height():
+                break
+            room = self.width()-42-(fm.horizontalAdvance(f"×{times}")+7 if times>1 else 0)
+            first = fm.elidedText(text,Qt.ElideRight,room)
+            lines = [first]
+            if y==0 and first!=text and self.height()>=self.ROW*2:
+                # Nekeliame žodžio viduryje. Jei pradžioje ilgas adresas, lieka viena eilutė.
+                cut = first.rfind(" ")
+                if cut>0:
+                    lines = [text[:cut],fm.elidedText(text[cut+1:],Qt.ElideRight,self.width()-42)]
+            spot = QRect(0,y,self.width(),len(lines)*self.ROW)
+            yield spot,lines
+            y += spot.height()
+
     def seen(self):
-        return self.rows[:self.height()//self.ROW]
+        return self.rows[:sum(1 for _ in self.visible_rows())]
 
     def mouseMoveEvent(self, e):
-        i = int(e.position().y()//self.ROW)
-        i = i if i<len(self.seen()) else None
+        pos = e.position().toPoint()
+        i,spot = next(((i,r) for i,(r,_) in enumerate(self.visible_rows()) if r.contains(pos)),(None,None))
         if i!=self.hover:
             self.hover = i
             if i is None:
                 HOVER.unpeek()
             else:
                 at,text,_,times = self.rows[i]
-                HOVER.peek(self,QRect(0,i*self.ROW,self.width(),self.ROW),
+                HOVER.peek(self,spot,
                            {"title":at+(f", {times} kartus iš eilės" if times>1 else ""),"sub":text})
             self.update()
 
@@ -257,23 +281,21 @@ class Feed(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        font = QFont(self.font())
-        font.setPixelSize(12)
-        p.setFont(font)
-        fm = p.fontMetrics()
+        p.setFont(self.line_font())
         if not self.rows:
             p.setPen(QColor(P["muted"]))
             p.drawText(self.rect(),Qt.AlignLeft|Qt.AlignTop|Qt.TextWordWrap,"Kol kas ramu. Čia matysi, ką robotas nuveikė.")
-        for i,(at,text,tone,times) in enumerate(self.seen()):
-            y = i*self.ROW
+        for (at,_,tone,times),(spot,lines) in zip(self.rows,self.visible_rows()):
+            y = spot.y()
             p.setPen(QColor(P["muted"]))
             p.drawText(QRectF(0,y,38,self.ROW),Qt.AlignLeft|Qt.AlignVCenter,at)
             room = self.width()-42
             if times>1:
                 p.drawText(QRectF(42,y,room,self.ROW),Qt.AlignRight|Qt.AlignVCenter,f"×{times}")
-                room -= fm.horizontalAdvance(f"×{times}")+7
             p.setPen(QColor(P[tone]))
-            p.drawText(QRectF(42,y,room,self.ROW),Qt.AlignLeft|Qt.AlignVCenter,fm.elidedText(text,Qt.ElideRight,room))
+            for line in lines:
+                p.drawText(QRectF(42,y,room,self.ROW),Qt.AlignLeft|Qt.AlignVCenter,line)
+                y += self.ROW
         p.end()
 
 
